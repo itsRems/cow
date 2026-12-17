@@ -235,6 +235,19 @@ def _clove(args: List[str], timeout: float) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
+def _clove_rm(repo: Repo, args: List[str], r: Dict) -> subprocess.CompletedProcess:
+    """clove rm, retried once when it failed and left the clone exactly in place: clove can
+    trip over a clone its own watcher pruned a moment earlier ("no clone named <other>")
+    and give up on the one it was asked for. A retry with --json gets past it."""
+    p = _clove(args, timeout=1800)
+    still = os.path.ismount(r["mount"]) and os.path.exists(r["path"])
+    if p.returncode != 0 and still:
+        log("clove-rm-retry", name=r["name"], out=(p.stderr or p.stdout).strip()[-300:])
+        time.sleep(10)
+        p = _clove(args[:-1] + ["--json", args[-1]], timeout=1800)
+    return p
+
+
 def adopt(repo: Repo, r: Dict) -> str:
     """One clone: export, clove rm (to clove's trash), cow new at the same path, re-apply,
     verify, then empty that clone from clove's trash. Raises on anything unexpected."""
@@ -255,7 +268,7 @@ def adopt(repo: Repo, r: Dict) -> str:
     rm_args = clove_c + ["rm", "--keep-branch", "--no-teardown"]
     if r["status"]:
         rm_args.append("--force")  # its changes are in the export, and in clove's trash
-    p = _clove(rm_args + [name], timeout=1800)
+    p = _clove_rm(repo, rm_args + [name], r)
     if p.returncode != 0 or os.path.ismount(r["mount"]) or os.path.exists(path):
         raise RuntimeError(f"{name}: clove rm didn't finish (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
@@ -313,7 +326,7 @@ def finish_adopt(repo: Repo, name: str, exp: str) -> str:
 
 
 def delete(repo: Repo, r: Dict) -> None:
-    p = _clove(["-C", repo.repo, "rm", "--keep-branch", "--purge", r["name"]], timeout=1800)
+    p = _clove_rm(repo, ["-C", repo.repo, "rm", "--keep-branch", "--purge", r["name"]], r)
     if p.returncode != 0 or os.path.ismount(r["mount"]):
         raise RuntimeError(f"{r['name']}: clove rm --purge failed (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
