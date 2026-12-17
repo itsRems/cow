@@ -240,6 +240,8 @@ def _clove_rm(repo: Repo, args: List[str], r: Dict) -> subprocess.CompletedProce
     trip over a clone its own watcher pruned a moment earlier ("no clone named <other>")
     and give up on the one it was asked for. A retry with --json gets past it."""
     p = _clove(args, timeout=1800)
+    if p.returncode != 0:
+        _wait_gone(r, timeout=10)
     still = os.path.ismount(r["mount"]) and os.path.exists(r["path"])
     if p.returncode != 0 and still:
         log("clove-rm-retry", name=r["name"], out=(p.stderr or p.stdout).strip()[-300:])
@@ -276,9 +278,10 @@ def adopt(repo: Repo, r: Dict) -> str:
     if r["status"]:
         rm_args.append("--force")  # its changes are in the export, and in clove's trash
     p = _clove_rm(repo, rm_args + [name], r)
-    if p.returncode == 0:
-        _wait_gone(r)
-    if p.returncode != 0 or os.path.ismount(r["mount"]) or os.path.exists(path):
+    _wait_gone(r)
+    # What matters is that clove let go of the clone, not who did it: its own watcher can
+    # prune the same clone a moment earlier, and then our rm fails with "no clone named".
+    if os.path.ismount(r["mount"]) or os.path.exists(path):
         raise RuntimeError(f"{name}: clove rm didn't finish (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
     return finish_adopt(repo, name, exp)
@@ -303,8 +306,14 @@ def finish_adopt(repo: Repo, name: str, exp: str) -> str:
         os.rmdir(d)
 
     branch, head = meta["branch"], meta["head"]
-    if branch and gitx.git(repo.repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}",
-                           check=False) == head:
+    tip = gitx.git(repo.repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}",
+                   check=False) if branch else ""
+    if branch and not tip:
+        # Pruned with its branch meanwhile (clove's watcher deletes merged branches):
+        # bring the branch back where it was, so the commit keeps a name.
+        gitx.git(repo.repo, "branch", branch, head)
+        tip = head
+    if branch and tip == head:
         new_path = wt.new(repo, branch, name=name, fetch=False, enforce_floor=False)
     else:
         new_path = wt.new(repo, f"adopt-{name}", name=name, detach_rev=head, fetch=False,
@@ -336,11 +345,12 @@ def finish_adopt(repo: Repo, name: str, exp: str) -> str:
 
 def delete(repo: Repo, r: Dict) -> None:
     p = _clove_rm(repo, ["-C", repo.repo, "rm", "--keep-branch", "--purge", r["name"]], r)
-    if p.returncode == 0:
-        _wait_gone(r)
-    if p.returncode != 0 or os.path.ismount(r["mount"]):
+    _wait_gone(r)
+    if os.path.ismount(r["mount"]) or os.path.exists(r["path"]):
         raise RuntimeError(f"{r['name']}: clove rm --purge failed (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
+    if p.returncode != 0:  # pruned by clove's watcher instead: into its trash, not purged
+        _clove(["-C", repo.repo, "trash", "empty", r["name"]], timeout=1800)
     log("migrate-deleted", name=r["name"], branch=r.get("branch_now"), head=r.get("head"))
 
 
