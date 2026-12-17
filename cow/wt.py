@@ -196,26 +196,35 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
         except RuntimeError as e:
             say(f"setup {step['name']} failed: {e}")
         timings[step["name"]] = time.time() - t
+    skipped = []
     for step in repo.warm:
-        if gitx.changed_between(wt, meta["commit"], head, step.get("watch", [])):
-            say(f"rerunning {step['name']}: its inputs differ from the golden's")
-            t = time.time()
-            try:
-                sh_step(step["run"], wt, logf)
-                reran.append(step["name"])
-            except RuntimeError as e:
-                say(f"{step['name']} failed (the worktree is usable; rerun it by hand): {e}")
-            timings[step["name"]] = time.time() - t
+        watch = step.get("watch", [])
+        if not gitx.changed_between(wt, meta["commit"], head, watch):
+            continue
+        if watch and not any(os.path.lexists(os.path.join(wt, w)) for w in watch):
+            # A branch older than the step itself: its inputs (often the script it runs)
+            # don't exist here, so there is nothing to rebuild and running it would fail.
+            say(f"skipping {step['name']}: none of its inputs are on this branch")
+            skipped.append(step["name"])
+            continue
+        say(f"rerunning {step['name']}: its inputs differ from the golden's")
+        t = time.time()
+        try:
+            sh_step(step["run"], wt, logf)
+            reran.append(step["name"])
+        except RuntimeError as e:
+            say(f"{step['name']} failed (the worktree is usable; rerun it by hand): {e}")
+        timings[step["name"]] = time.time() - t
 
     _write_cargo_config(repo, name)
     total = time.time() - t0
     write_json(os.path.join(d, MARKER), {
         "name": name, "branch": branch, "pr": pr_num, "created_at": int(time.time()),
-        "golden_gen": meta.get("gen"), "golden_commit": meta.get("commit"), "reran": reran,
+        "golden_gen": meta.get("gen"), "golden_commit": meta.get("commit"), "reran": reran, "skipped": skipped,
         "timings_ms": {k: round(v * 1000) for k, v in timings.items()},
         "total_ms": round(total * 1000)})
     log("new", name=name, branch=branch, ms=round(total * 1000), spare="claim spare" in timings,
-        reran=reran)
+        reran=reran, skipped=skipped)
     say(f"{name} ready in {total:.1f} s" + (f" (reran {', '.join(reran)})" if reran else ""))
     golden.fill_in_background(repo)
     return wt

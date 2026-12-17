@@ -49,6 +49,9 @@ def setUpModule():
             f.write(f"file {i}\n")
     with open(os.path.join(src, "lock.txt"), "w") as f:
         f.write("v1\n")
+    os.makedirs(os.path.join(src, "tools"))
+    with open(os.path.join(src, "tools", "build.sh"), "w") as f:
+        f.write("mkdir -p node_modules && echo built > node_modules/.tool\n")
     git(src, "add", "-A")
     git(src, "commit", "-qm", "init")
     git(src, "remote", "add", "origin", origin)
@@ -73,6 +76,7 @@ def setUpModule():
              "watch": ["lock.txt"]},
             {"name": "gen", "run": "mkdir -p generated && echo gen > generated/out && "
                                    "echo x > pkg/9/out.gen", "watch": ["pkg/0"]},
+            {"name": "tool", "run": "sh tools/build.sh", "watch": ["tools/build.sh"]},
         ],
         "setup": [],
     }
@@ -355,6 +359,24 @@ class CowTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(p, "generated")))
         self.assertFalse(os.path.exists(os.path.join(p, "pkg", "9")))
         self.assertTrue(os.path.isdir(os.path.join(p, "node_modules")))  # still ignored there
+        self.assertEqual(gitx.status_lines(p), [])
+
+    def test_16_step_whose_inputs_are_not_on_the_branch_is_skipped(self):
+        # A branch from before a warm step existed: the step's script is missing there,
+        # so cow skips it instead of running it and reporting a failure.
+        main = REPO.repo
+        git(main, "fetch", "-q", "origin")
+        git(main, "checkout", "-qb", "no-tool", "origin/main")
+        subprocess.run(["git", "-C", main, "rm", "-rq", "tools"], check=True)
+        git(main, "commit", "-qm", "before the tool step")
+        git(main, "push", "-q", "origin", "no-tool")
+        git(main, "checkout", "-q", "main")
+        golden.fill_spares(REPO)
+        p = wt.new(REPO, "no-tool")
+        with open(os.path.join(os.path.dirname(p), wt.MARKER)) as f:
+            marker = json.load(f)
+        self.assertEqual(marker["skipped"], ["tool"])
+        self.assertNotIn("tool", marker["reran"])
         self.assertEqual(gitx.status_lines(p), [])
 
 
