@@ -82,6 +82,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("agents")
     p.add_argument("action", choices=["install", "uninstall", "status"])
 
+    sub.add_parser("_rewrite-cargo-configs")
     sub.add_parser("tick")
     sub.add_parser("watchdog")
     sub.add_parser("_fill-spares")
@@ -220,6 +221,9 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "_fill-spares":
         golden.fill_spares(repo)
+        return 0
+    if a.cmd == "_rewrite-cargo-configs":
+        say(f"rewrote {wt.rewrite_cargo_configs(repo)} worktree cargo config(s)")
         return 0
     if a.cmd == "_drain":
         golden.drain_trash(repo)

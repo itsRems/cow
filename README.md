@@ -45,10 +45,14 @@ cow status                       # golden, spares, free disk, cargo cache, agent
   git's worktree registration, fetches, and checks out the branch: 2.5 s on a repo with
   16k tracked files and 265k files in all, 1.7 s of it the fetch (`--no-fetch` skips it). A `warm` step reruns only when its `watch` paths differ
   between the golden's commit and the branch.
-- **Rust:** each worktree's parent gets `.cargo/config.toml` pointing `build.build-dir` at
-  one shared `<root>/.cow/cargo`, so dependencies build once for every worktree; `target/`
-  keeps only final binaries (APFS copies of the shared ones). Builds in different worktrees
-  take turns on cargo's lock. The shared dir is reset past `cargo_cap_gb` while nothing builds.
+- **Rust:** each worktree's parent gets `.cargo/config.toml` setting `build.build-dir` to
+  `<root>/.cow/cargo/<name>/{workspace-path-hash}`: intermediates live outside the worktree
+  and go with `cow rm`; `target/` keeps only final binaries (APFS copies), so scripts that
+  read `target/` keep working. Build dirs are never shared between worktrees: cargo hashes
+  a workspace's own crates by their path relative to the workspace root, so two copies of
+  a workspace in one build dir write the same artifacts and link against each other's
+  code. The golden holds no Rust output. The cargo dir is reset past `cargo_cap_gb`
+  while nothing builds.
 - **Disk floor:** `cow new` refuses below `floor_gb` free (30). The watchdog agent checks
   every minute; below `watchdog_gb` (20) it stops cargo/rustc working under the root and
   shows a notification, with no sound.

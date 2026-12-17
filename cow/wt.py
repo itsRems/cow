@@ -218,16 +218,30 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
 
 
 def _write_cargo_config(repo: Repo, name: str) -> None:
-    """Cargo reads <worktree>/../.cargo/config.toml: shared intermediates for every build.
+    """Cargo reads <worktree>/../.cargo/config.toml: each workspace builds in its own dir
+    under <root>/.cow/cargo, out of the worktree.
 
-    The worktree's own target/ keeps only final binaries (copy-on-write copies), so the
-    repo's scripts that read target/ keep working.
+    Not one dir for all: cargo hashes a workspace member by its path relative to the
+    workspace root, so two worktrees' copies of a crate share artifact names and
+    fingerprints, and one worktree links against the other's code (wrong binaries,
+    false passes). `{workspace-path-hash}` gives each workspace its own dir. target/
+    keeps only final binaries, so scripts that read target/ keep working.
     """
     cdir = os.path.join(repo.wt_dir(name), ".cargo")
     os.makedirs(cdir, exist_ok=True)
+    # <name>/ so `cow rm` takes the worktree's build output with it; the hash keeps
+    # two workspaces of one worktree (or a renamed path) apart.
+    build_dir = os.path.join(repo.cargo_build_dir, name) + "/{workspace-path-hash}"
     with open(os.path.join(cdir, "config.toml"), "w") as f:
-        f.write("# Written by cow: every worktree of this repo shares one cargo build dir.\n"
-                f"[build]\nbuild-dir = {json.dumps(repo.cargo_build_dir)}\n")
+        f.write("# Written by cow: cargo intermediates live under the worktree root's .cow/cargo,\n"
+                "# one dir per workspace (sharing one across worktrees mixes their crates).\n"
+                f"[build]\nbuild-dir = {json.dumps(build_dir)}\n")
+
+
+def rewrite_cargo_configs(repo: Repo) -> int:
+    for n in cow_names(repo):
+        _write_cargo_config(repo, n)
+    return len(cow_names(repo))
 
 
 def _remove_shell(repo: Repo, d: str) -> None:
@@ -283,6 +297,9 @@ def remove(repo: Repo, name: str, pr: Optional[Dict] = None,
         if not moved:
             return ["git worktree move failed; see the log"]
         _remove_shell(repo, d)
+        cargo = os.path.join(repo.cargo_build_dir, name)
+        if os.path.isdir(cargo):
+            golden.trash(repo, cargo, f"cargo-{name}")
     log("rm", name=name, branch=branch, head=sha, why=why)
     golden.drain_in_background(repo)
     return []
