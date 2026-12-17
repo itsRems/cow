@@ -248,6 +248,13 @@ def _clove_rm(repo: Repo, args: List[str], r: Dict) -> subprocess.CompletedProce
     return p
 
 
+def _wait_gone(r: Dict, timeout: float = 60) -> None:
+    """clove rm can exit before the unmount has settled: give it a moment."""
+    end = time.time() + timeout
+    while time.time() < end and (os.path.ismount(r["mount"]) or os.path.exists(r["path"])):
+        time.sleep(2)
+
+
 def adopt(repo: Repo, r: Dict) -> str:
     """One clone: export, clove rm (to clove's trash), cow new at the same path, re-apply,
     verify, then empty that clone from clove's trash. Raises on anything unexpected."""
@@ -269,6 +276,8 @@ def adopt(repo: Repo, r: Dict) -> str:
     if r["status"]:
         rm_args.append("--force")  # its changes are in the export, and in clove's trash
     p = _clove_rm(repo, rm_args + [name], r)
+    if p.returncode == 0:
+        _wait_gone(r)
     if p.returncode != 0 or os.path.ismount(r["mount"]) or os.path.exists(path):
         raise RuntimeError(f"{name}: clove rm didn't finish (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
@@ -327,6 +336,8 @@ def finish_adopt(repo: Repo, name: str, exp: str) -> str:
 
 def delete(repo: Repo, r: Dict) -> None:
     p = _clove_rm(repo, ["-C", repo.repo, "rm", "--keep-branch", "--purge", r["name"]], r)
+    if p.returncode == 0:
+        _wait_gone(r)
     if p.returncode != 0 or os.path.ismount(r["mount"]):
         raise RuntimeError(f"{r['name']}: clove rm --purge failed (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
