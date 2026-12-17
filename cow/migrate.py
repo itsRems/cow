@@ -131,6 +131,7 @@ def inspect(repo: Repo, c: Dict, mount: bool, cwds: Dict[int, str],
     except CmdError as e:
         r["action"] = f"skip: git can't read it ({e})"
         return r
+    r["idle_min"] = _idle_minutes(c["path"], r["status"])
     pr = pr_info.get(r["branch_now"] or "") or {}
     r["pr_live"] = pr
     r["pushed"] = bool(gitx.remote_refs_containing(c["path"], r["head"], repo.remote)) or \
@@ -141,9 +142,36 @@ def inspect(repo: Repo, c: Dict, mount: bool, cwds: Dict[int, str],
         r["action"] = f"skip: {', '.join(r['ops'])} in progress"
     elif not r["status"] and r["pushed"] and pr.get("state") in ("MERGED", "CLOSED"):
         r["action"] = "delete"
+    elif r["idle_min"] < ADOPT_IDLE_MIN:
+        # An agent driving the clone by absolute path has no process in it: only its
+        # writes show. Adopting mid-edit could lose what it writes after the export.
+        r["action"] = f"skip: touched {r['idle_min']:.0f} min ago"
     else:
         r["action"] = "adopt"
     return r
+
+
+ADOPT_IDLE_MIN = 30
+
+
+def _activity(path: str, status: List[str]) -> float:
+    """Newest write git can see: index, HEAD, reflog, and every changed or new file."""
+    adm = gitx.admin_dir(path) or ""
+    paths = [os.path.join(adm, n) for n in ("index", "HEAD", os.path.join("logs", "HEAD"))]
+    for line in status:
+        rel = line[3:].split(" -> ")[-1].strip('"')
+        paths.append(os.path.join(path, rel))
+    newest = 0.0
+    for p in paths:
+        try:
+            newest = max(newest, os.lstat(p).st_mtime)
+        except OSError:
+            pass
+    return newest
+
+
+def _idle_minutes(path: str, status: List[str]) -> float:
+    return (time.time() - _activity(path, status)) / 60
 
 
 def _export(repo: Repo, r: Dict) -> str:
@@ -197,7 +225,12 @@ def adopt(repo: Repo, r: Dict) -> str:
     need = _untracked_bytes(path) + 512 * 2**20
     if sysfs.free_bytes(repo.root) < need:
         raise RuntimeError(f"{name}: exporting needs {sysfs.gb(need)}, more than is free")
+    before = _activity(path, r["status"])
     exp = _export(repo, r)
+    # Nothing may change between the export and clove rm: the export is all that's kept.
+    if gitx.status_lines(path) != r["status"] or gitx.head_sha(path) != r["head"] \
+            or _activity(path, r["status"]) != before:
+        raise RuntimeError(f"{name}: changed while it was being saved; left as it was")
     gitx.git(repo.repo, "update-ref", f"refs/cow/adopt/{name}", r["head"])
     say(f"{name}: work saved to {exp}; HEAD pinned at refs/cow/adopt/{name}")
 

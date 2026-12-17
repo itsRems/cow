@@ -315,6 +315,19 @@ class CowTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(p, "from-pack")))
         self.assertTrue(os.path.exists(os.path.join(p, "from-machine")))
 
+    def test_14_activity_sees_index_and_changed_files(self):
+        p = wt.new(REPO, "activity")
+        old = time.time() - 3600
+        adm = gitx.admin_dir(p)
+        for n in ("index", "HEAD", os.path.join("logs", "HEAD")):
+            if os.path.exists(os.path.join(adm, n)):
+                os.utime(os.path.join(adm, n), (old, old))
+        self.assertGreater(migrate._idle_minutes(p, []), 50)
+        with open(os.path.join(p, "fresh.txt"), "w") as f:
+            f.write("just now")
+        st = gitx.status_lines(p)
+        self.assertLess(migrate._idle_minutes(p, st), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
