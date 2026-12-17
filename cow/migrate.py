@@ -155,9 +155,12 @@ ADOPT_IDLE_MIN = 30
 
 
 def _activity(path: str, status: List[str]) -> float:
-    """Newest write git can see: index, HEAD, reflog, and every changed or new file."""
+    """Newest write a person or agent made: HEAD, the reflog, and every changed or new file.
+
+    Not the index: any `git status` (clove's watcher, an editor) rewrites it. Staging shows
+    anyway, through the staged files' own times."""
     adm = gitx.admin_dir(path) or ""
-    paths = [os.path.join(adm, n) for n in ("index", "HEAD", os.path.join("logs", "HEAD"))]
+    paths = [os.path.join(adm, n) for n in ("HEAD", os.path.join("logs", "HEAD"))]
     for line in status:
         rel = line[3:].split(" -> ")[-1].strip('"')
         paths.append(os.path.join(path, rel))

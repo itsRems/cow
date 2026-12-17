@@ -74,8 +74,10 @@ def status_lines(wt: str) -> List[str]:
     Raises when git says anything on stderr: on a dead mount ("Device not configured")
     git still exits 0 and lists every unreadable file as changed.
     """
-    args = ["git", "-C", wt, "status", "--porcelain=v1", "--untracked-files=all",
-            "--ignore-submodules=none"]
+    # --no-optional-locks: looking must not write. A plain status refreshes and rewrites
+    # the index, which would make the worktree look just touched.
+    args = ["git", "--no-optional-locks", "-C", wt, "status", "--porcelain=v1",
+            "--untracked-files=all", "--ignore-submodules=none"]
     p = run(args, check=False, timeout=600)
     if p.returncode != 0 or p.stderr.strip():
         raise CmdError(args, p)
