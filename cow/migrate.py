@@ -92,7 +92,7 @@ def _mount(repo: Repo, c: Dict, timeout: float = 120) -> bool:
         return True
     try:
         _clove(["-C", repo.repo, "path", c["name"]], timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except CloveStillRunning:
         return False
     return _mounted_ok(c)
 
@@ -212,9 +212,24 @@ def _untracked_bytes(path: str) -> int:
     return total
 
 
+class CloveStillRunning(RuntimeError):
+    pass
+
+
 def _clove(args: List[str], timeout: float) -> subprocess.CompletedProcess:
+    """Run clove. Past the timeout it is left running, never killed: a removal stopped
+    halfway (an image unmounted but not trashed) is worse than a slow one. clove calls
+    contend with each other (its own watcher, other sessions) and can wait minutes in the
+    kernel under disk-image I/O."""
     # cwd "/": our own cwd must never hold a clone's mount.
-    return subprocess.run(["clove", *args], capture_output=True, text=True, timeout=timeout, cwd="/")
+    p = subprocess.Popen(["clove", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, cwd="/", start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise CloveStillRunning(f"`clove {' '.join(args)}` still running after {timeout:.0f} s "
+                                f"(pid {p.pid}); left it running")
+    return subprocess.CompletedProcess(p.args, p.returncode, out, err)
 
 
 def adopt(repo: Repo, r: Dict) -> str:
@@ -237,20 +252,37 @@ def adopt(repo: Repo, r: Dict) -> str:
     rm_args = clove_c + ["rm", "--keep-branch", "--no-teardown"]
     if r["status"]:
         rm_args.append("--force")  # its changes are in the export, and in clove's trash
-    p = _clove(rm_args + [name], timeout=300)
+    p = _clove(rm_args + [name], timeout=1800)
     if p.returncode != 0 or os.path.ismount(r["mount"]) or os.path.exists(path):
         raise RuntimeError(f"{name}: clove rm didn't finish (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")
+    return finish_adopt(repo, name, exp)
+
+
+def latest_export(repo: Repo, name: str) -> Optional[str]:
+    found = sorted(glob.glob(os.path.join(repo.state, "adopt", f"{name}-[0-9]*")))
+    return found[-1] if found else None
+
+
+def finish_adopt(repo: Repo, name: str, exp: str) -> str:
+    """Second half of an adopt, once clove has let go of the clone: cow worktree at the
+    same path, saved work back in, verified, then the clone emptied from clove's trash.
+    Also what `cow migrate --resume <name>` runs after a clove rm that outlived cow."""
+    meta = read_json(os.path.join(exp, "meta.json"), None)
+    if not meta:
+        raise RuntimeError(f"{name}: no export at {exp}")
     d = repo.wt_dir(name)
+    if os.path.ismount(d) or os.path.exists(os.path.join(d, repo.subdir)):
+        raise RuntimeError(f"{name}: clove still holds {d}; wait for its clove rm")
     if os.path.isdir(d) and not os.listdir(d):
         os.rmdir(d)
 
-    branch = r["branch_now"]
+    branch, head = meta["branch"], meta["head"]
     if branch and gitx.git(repo.repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}",
-                           check=False) == r["head"]:
+                           check=False) == head:
         new_path = wt.new(repo, branch, name=name, fetch=False, enforce_floor=False)
     else:
-        new_path = wt.new(repo, f"adopt-{name}", name=name, detach_rev=r["head"], fetch=False,
+        new_path = wt.new(repo, f"adopt-{name}", name=name, detach_rev=head, fetch=False,
                           enforce_floor=False)
 
     for patch, extra in (("staged.patch", ["--index"]), ("unstaged.patch", [])):
@@ -263,22 +295,22 @@ def adopt(repo: Repo, r: Dict) -> str:
             run(["tar", "-xpf", tf], cwd=new_path, timeout=1800)
 
     got = sorted(gitx.status_lines(new_path))
-    want = sorted(r["status"])
-    if gitx.head_sha(new_path) != r["head"] or got != want:
+    want = sorted(meta["status"])
+    if gitx.head_sha(new_path) != head or got != want:
         raise RuntimeError(f"{name}: the adopted worktree differs from the clone "
                            f"(HEAD or {len(set(got) ^ set(want))} status line(s)). "
                            f"The clone is still in clove's trash (`clove trash`); export: {exp}")
-    p = _clove(clove_c + ["trash", "empty", name], timeout=300)
+    p = _clove(["-C", repo.repo, "trash", "empty", name], timeout=1800)
     if p.returncode != 0:
         log("adopt-trash-empty-failed", name=name, out=(p.stderr or p.stdout)[-300:])
         say(f"{name}: adopted, but `clove trash empty {name}` failed; the image still holds space")
     gitx.git(repo.repo, "update-ref", "-d", f"refs/cow/adopt/{name}", check=False)
-    log("adopted", name=name, branch=branch, head=r["head"], changes=len(want), export=exp)
+    log("adopted", name=name, branch=branch, head=head, changes=len(want), export=exp)
     return new_path
 
 
 def delete(repo: Repo, r: Dict) -> None:
-    p = _clove(["-C", repo.repo, "rm", "--keep-branch", "--purge", r["name"]], timeout=300)
+    p = _clove(["-C", repo.repo, "rm", "--keep-branch", "--purge", r["name"]], timeout=1800)
     if p.returncode != 0 or os.path.ismount(r["mount"]):
         raise RuntimeError(f"{r['name']}: clove rm --purge failed (exit {p.returncode}): "
                            f"{(p.stderr or p.stdout).strip()[-300:]}")

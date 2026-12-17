@@ -76,6 +76,8 @@ def main(argv=None) -> int:
     p.add_argument("--ended", action="store_true", help="only clones whose PR merged or closed")
     p.add_argument("--measure", action="store_true",
                    help="measure each image's unique bytes (~5 s each) and stop")
+    p.add_argument("--resume", metavar="NAME",
+                   help="finish an adopt whose clove rm completed after cow stopped")
 
     p = sub.add_parser("agents")
     p.add_argument("action", choices=["install", "uninstall", "status"])
@@ -183,6 +185,13 @@ def main(argv=None) -> int:
     if a.cmd == "migrate":
         if a.measure:
             migrate.measure(repo)
+            return 0
+        if a.resume:
+            exp = migrate.latest_export(repo, a.resume)
+            if not exp:
+                say(f"no saved export for {a.resume}")
+                return 1
+            print(migrate.finish_adopt(repo, a.resume, exp))
             return 0
         results = migrate.run_migration(repo, dry_run=a.dry_run, mount=a.mount, only=a.only,
                                         limit=a.limit, ended=a.ended)
