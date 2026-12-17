@@ -42,7 +42,7 @@ def setUpModule():
         git(d, "config", "user.email", "t@example.invalid")
         git(d, "config", "user.name", "t")
     with open(os.path.join(src, ".gitignore"), "w") as f:
-        f.write("node_modules/\ngenerated/\n.env*\n")
+        f.write("node_modules/\ngenerated/\n.env*\n*.gen\n")
     for i in range(200):
         os.makedirs(os.path.join(src, "pkg", str(i % 10)), exist_ok=True)
         with open(os.path.join(src, "pkg", str(i % 10), f"f{i}.txt"), "w") as f:
@@ -71,7 +71,8 @@ def setUpModule():
             {"name": "deps", "run": "mkdir -p node_modules/a && cat lock.txt > node_modules/a/v && "
                                     "for i in $(seq 1 300); do echo $i > node_modules/a/$i; done",
              "watch": ["lock.txt"]},
-            {"name": "gen", "run": "mkdir -p generated && echo gen > generated/out", "watch": ["pkg/0"]},
+            {"name": "gen", "run": "mkdir -p generated && echo gen > generated/out && "
+                                   "echo x > pkg/9/out.gen", "watch": ["pkg/0"]},
         ],
         "setup": [],
     }
@@ -333,6 +334,28 @@ class CowTest(unittest.TestCase):
             f.write("just now")
         st = gitx.status_lines(p)
         self.assertLess(migrate._idle_minutes(p, st), 1)
+
+    def test_15_old_branch_without_an_ignore_rule_gets_no_golden_files(self):
+        # A branch from before "generated/" was ignored: the golden's generated/ must
+        # not show up there as new files (git add -A would commit them).
+        main = REPO.repo
+        git(main, "fetch", "-q", "origin")
+        git(main, "checkout", "-qb", "old-ignore", "origin/main")
+        with open(os.path.join(main, ".gitignore"), "w") as f:
+            f.write("node_modules/\n.env*\n")
+        # And a directory the old branch doesn't have at all, which main tracks and
+        # whose generated part main ignores (like a new app with its own target/).
+        subprocess.run(["git", "-C", main, "rm", "-rq", "pkg/9"], check=True)
+        git(main, "add", "-A")
+        git(main, "commit", "-qm", "older ignore rules")
+        git(main, "push", "-q", "origin", "old-ignore")
+        git(main, "checkout", "-q", "main")
+        golden.fill_spares(REPO)
+        p = wt.new(REPO, "old-ignore")
+        self.assertFalse(os.path.exists(os.path.join(p, "generated")))
+        self.assertFalse(os.path.exists(os.path.join(p, "pkg", "9")))
+        self.assertTrue(os.path.isdir(os.path.join(p, "node_modules")))  # still ignored there
+        self.assertEqual(gitx.status_lines(p), [])
 
 
 if __name__ == "__main__":

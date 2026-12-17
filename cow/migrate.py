@@ -300,12 +300,15 @@ def finish_adopt(repo: Repo, name: str, exp: str) -> str:
     if not meta:
         raise RuntimeError(f"{name}: no export at {exp}")
     d = repo.wt_dir(name)
+    branch, head = meta["branch"], meta["head"]
+    if wt.is_cow(repo, name):
+        # A resume after the worktree was made but not verified: check it again.
+        return _verify_and_release(repo, name, exp, meta, repo.wt_path(name))
     if os.path.ismount(d) or os.path.exists(os.path.join(d, repo.subdir)):
         raise RuntimeError(f"{name}: clove still holds {d}; wait for its clove rm")
     if os.path.isdir(d) and not os.listdir(d):
         os.rmdir(d)
 
-    branch, head = meta["branch"], meta["head"]
     tip = gitx.git(repo.repo, "rev-parse", "-q", "--verify", f"refs/heads/{branch}",
                    check=False) if branch else ""
     if branch and not tip:
@@ -328,6 +331,12 @@ def finish_adopt(repo: Repo, name: str, exp: str) -> str:
         if os.path.exists(tf):
             run(["tar", "-xpf", tf], cwd=new_path, timeout=1800)
 
+    return _verify_and_release(repo, name, exp, meta, new_path)
+
+
+def _verify_and_release(repo: Repo, name: str, exp: str, meta: Dict, new_path: str) -> str:
+    """The worktree must match the clone exactly before clove's copy is let go."""
+    branch, head = meta["branch"], meta["head"]
     got = sorted(gitx.status_lines(new_path))
     want = sorted(meta["status"])
     if gitx.head_sha(new_path) != head or got != want:

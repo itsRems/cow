@@ -182,6 +182,10 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
         _discard_fresh(repo, name)
         raise
 
+    dropped = drop_golden_extras(repo, wt, gold["path"])
+    if dropped:
+        timings["drop golden extras"] = 0
+        log("golden-extras-dropped", name=name, paths=dropped[:20], count=len(dropped))
     head = gitx.head_sha(wt)
     logf = os.path.join(repo.state, "logs", f"wt-{name}.log")
     reran = []
@@ -215,6 +219,45 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
     say(f"{name} ready in {total:.1f} s" + (f" (reran {', '.join(reran)})" if reran else ""))
     golden.fill_in_background(repo)
     return wt
+
+
+def drop_golden_extras(repo: Repo, wt: str, gold_path: str) -> List[str]:
+    """Delete what the golden put in a fresh worktree that its branch doesn't ignore.
+
+    The golden's ignored files (installs, generated code, downloads) come with every
+    clone. A branch older than one of the base's ignore rules, or than a whole directory,
+    sees them as new files, and a `git add -A` would commit them. Checked file by file
+    (an untracked directory can hold both). Only for a worktree just checked out: nothing
+    in it is anyone's work yet.
+    """
+    out = run(["git", "--no-optional-locks", "-C", wt, "ls-files", "--others",
+               "--exclude-standard", "-z"], timeout=600).stdout
+    files = [f for f in out.split("\0") if f]
+    if not files:
+        return []
+    p = run(["git", "-C", gold_path, "check-ignore", "--stdin", "-z", "--no-index"],
+            check=False, input="\0".join(files) + "\0", timeout=600)
+    ignored = [f for f in p.stdout.split("\0") if f]
+    dropped = []
+    dirs = set()
+    for rel in ignored:
+        if not os.path.lexists(os.path.join(gold_path, rel)):
+            continue  # not from the golden
+        target = os.path.join(wt, rel)
+        if not sysfs.inside(target, repo.root):
+            continue
+        os.unlink(target)
+        dropped.append(rel)
+        d = os.path.dirname(rel)
+        while d:
+            dirs.add(d)
+            d = os.path.dirname(d)
+    for d in sorted(dirs, key=lambda x: -x.count("/")):  # deepest first
+        try:
+            os.rmdir(os.path.join(wt, d))
+        except OSError:
+            pass  # not empty: tracked or other files live there
+    return dropped
 
 
 def _write_cargo_config(repo: Repo, name: str) -> None:
