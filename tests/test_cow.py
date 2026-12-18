@@ -428,6 +428,26 @@ class CowTest(unittest.TestCase):
             os.kill(pid, 9)
             self.fail("the step's background sleep outlived its timeout")
 
+    def test_20_refresh_is_due_once_the_base_changes_a_warm_input(self):
+        main = REPO.repo
+        old_gap = agent.REFRESH_MIN_GAP_S
+        agent.REFRESH_MIN_GAP_S = 0
+        try:
+            golden.refresh(REPO)
+            self.assertFalse(agent.refresh_due(REPO))
+            commit(main, "README.md", "not an input\n")
+            git(main, "push", "-q", "origin", "main")
+            golden.fetch_base(REPO)
+            self.assertFalse(agent.refresh_due(REPO))
+            commit(main, "lock.txt", "v3\n")
+            git(main, "push", "-q", "origin", "main")
+            golden.fetch_base(REPO)
+            self.assertTrue(agent.refresh_due(REPO))
+            agent.REFRESH_MIN_GAP_S = 3600
+            self.assertFalse(agent.refresh_due(REPO))  # too young to replace yet
+        finally:
+            agent.REFRESH_MIN_GAP_S = old_gap
+
 
 if __name__ == "__main__":
     unittest.main()

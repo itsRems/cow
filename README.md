@@ -38,8 +38,9 @@ cow status                       # golden, spares, free disk, cargo cache, agent
 ## How it works
 
 - **Golden:** a locked git worktree of `<remote>/<base>` under `<root>/.cow/golden/<gen>/`,
-  added with hooks off and warmed by the `warm` steps. Rebuilt every 4 h when the base
-  moved (`cow refresh`). Never contains build output you don't want in every worktree.
+  added with hooks off and warmed by the `warm` steps. Rebuilt when the base changed a
+  step's `watch` paths (at most every 30 min) and every 4 h when the base moved at all
+  (`cow refresh` by hand). Never contains build output you don't want in every worktree.
 - **Spares:** cloning a directory of ~250k files and refreshing its git index takes
   ~25 s, so cow keeps clones made ahead of time. `cow new` renames one into place, writes
   git's worktree registration, fetches, and checks out the branch: 2.5 s on a repo with
@@ -68,7 +69,9 @@ path outside `<root>`, symlinks and mount points. Branches stay, except a merged
 branch whose tip is the PR's head.
 
 The tick agent (every 15 min) removes worktrees whose PR merged or closed more than an
-hour ago and that pass those checks.
+hour ago and that pass those checks. It also refreshes the golden, refills spares, empties
+the trash and measures a slice of worktree sizes (`sizes_budget_s`, stalest first). A tick
+stops itself after `tick_max_min` (45) and logs `tick-timeout`; the next one carries on.
 
 ## Config
 
@@ -95,7 +98,7 @@ Three layers, later wins:
 
 Steps run with `mise exec` in the worktree, so pinned tools apply. Other keys:
 `base`, `remote`, `spares`, `floor_gb`, `watchdog_gb`, `cargo_cap_gb`, `prune_grace_min`,
-`refresh_every_h`.
+`refresh_every_h`, `tick_max_min`, `sizes_budget_s`.
 
 ## Coming from clove
 

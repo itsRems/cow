@@ -15,6 +15,7 @@ from .util import (CmdError, flock, log, notify, process_cwds, read_json, run, s
 
 RUST_PROCS = {"cargo", "rustc", "rustdoc", "clippy-driver", "cargo-clippy"}
 NOTIFY_EVERY_S = 600
+REFRESH_MIN_GAP_S = 1800  # a golden this young is kept even when the base moved on
 
 
 # ---------- tick ----------
@@ -54,9 +55,7 @@ def _tick_steps(repo: Repo, phase: List[str]) -> None:
     phase[0] = "prune"
     prune(repo)
     phase[0] = "refresh"
-    gold = golden.current(repo)
-    stale = not gold or time.time() - gold["created_at"] > repo.refresh_every_h * 3600
-    if stale:
+    if refresh_due(repo):
         try:
             golden.refresh(repo)
         except (SystemExit, Exception) as e:  # a failed refresh must not stop the rest
@@ -67,6 +66,24 @@ def _tick_steps(repo: Repo, phase: List[str]) -> None:
     golden.drain_trash(repo)
     phase[0] = "sizes"
     wt.measure_sizes(repo, budget_s=repo.sizes_budget_s)
+
+
+def refresh_due(repo: Repo) -> bool:
+    gold = golden.current(repo)
+    if not gold:
+        return True
+    age = time.time() - gold["created_at"]
+    if age > repo.refresh_every_h * 3600:
+        return True
+    if age < REFRESH_MIN_GAP_S:
+        return False
+    # Sooner once the base changed what a warm step reads: until then every new worktree
+    # reruns that step (pnpm install and generate took ~80 s a worktree on 12-18).
+    base = gitx.git(repo.repo, "rev-parse", "-q", "--verify",
+                    f"refs/remotes/{repo.remote}/{repo.base}", check=False)
+    return bool(base) and any(gitx.changed_between(repo.repo, gold["commit"], base,
+                                                   step.get("watch", []))
+                              for step in repo.warm)
 
 
 def prune(repo: Repo, dry_run: bool = False) -> List[Tuple[str, str]]:
