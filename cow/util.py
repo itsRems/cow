@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -53,11 +54,32 @@ def sh_step(cmd: str, cwd: str, log_path: str, timeout: float = 1800) -> float:
     with open(log_path, "a") as log:
         log.write(f"\n$ {cmd}   (in {cwd}, {time.strftime('%F %T')})\n")
         log.flush()
-        p = subprocess.run(["mise", "exec", "--", "/bin/zsh", "-c", cmd], cwd=cwd, env=env(),
-                           stdout=log, stderr=subprocess.STDOUT, timeout=timeout)
-    if p.returncode != 0:
-        raise RuntimeError(f"step `{cmd}` failed (exit {p.returncode}); log: {log_path}")
+        # Its own process group, so a timeout or an interrupted tick stops pnpm and the
+        # rest of what the step started, not only mise.
+        p = subprocess.Popen(["mise", "exec", "--", "/bin/zsh", "-c", cmd], cwd=cwd, env=env(),
+                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = p.wait(timeout=timeout)
+        except BaseException:
+            stop_group(p)
+            raise
+    if code != 0:
+        raise RuntimeError(f"step `{cmd}` failed (exit {code}); log: {log_path}")
     return time.time() - t
+
+
+def stop_group(p: subprocess.Popen, grace_s: float = 10) -> None:
+    """SIGTERM a step's whole process group, then SIGKILL what is left after grace_s."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            p.wait(timeout=grace_s)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 def log(event: str, **fields) -> None:

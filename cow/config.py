@@ -40,6 +40,11 @@ DEFAULTS: Dict = {
     "cargo_cap_gb": 60,
     "prune_grace_min": 60,
     "refresh_every_h": 4,
+    # A tick that runs longer than this stops where it is (a half-built golden is removed)
+    # and leaves the rest to the next one: on 12-18 one ran 3 h and held off refreshes.
+    "tick_max_min": 45,
+    # Seconds of size measuring per tick, least recently measured worktrees first.
+    "sizes_budget_s": 120,
     # A golden costs little when installs clone a store, but its steps write some files;
     # spares cost only metadata. Neither is made on a nearly full disk.
     "refresh_min_gb": 6,
@@ -70,6 +75,8 @@ class Repo:
     cargo_cap_gb: float
     prune_grace_min: float
     refresh_every_h: float
+    tick_max_min: float
+    sizes_budget_s: float
     refresh_min_gb: float
     spare_min_gb: float
     warm: List[Dict] = field(default_factory=list)

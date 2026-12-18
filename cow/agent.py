@@ -19,28 +19,54 @@ NOTIFY_EVERY_S = 600
 
 # ---------- tick ----------
 
+class TickTimeout(BaseException):
+    """Raised by the tick's alarm. A BaseException, so no step's `except Exception` keeps it
+    from unwinding, while the cleanups that catch BaseException (a half-built golden) run."""
+
+
 def tick(repo: Repo) -> None:
     repo.ensure_dirs()
     with flock(os.path.join(repo.state, "tick.lock"), blocking=False) as got:
         if not got:
             return
+        phase = ["fetch"]
+        t0 = time.time()
+
+        def expire(signum, frame):
+            raise TickTimeout(phase[0])
+
+        old = signal.signal(signal.SIGALRM, expire)
+        signal.alarm(max(1, int(repo.tick_max_min * 60)))
         try:
-            gitx.git(repo.repo, "fetch", "--prune", "--no-tags", "-q", repo.remote, timeout=300)
-        except CmdError as e:
-            log("tick-fetch-failed", error=str(e))
-        prune(repo)
-        gold = golden.current(repo)
-        stale = not gold or time.time() - gold["created_at"] > repo.refresh_every_h * 3600
-        if stale:
-            try:
-                golden.refresh(repo)
-            except (SystemExit, Exception) as e:  # a failed refresh must not stop the rest
-                log("refresh-failed", error=str(e))
-        golden.fill_spares(repo)
-        golden.drain_trash(repo)
-        sizes = os.path.join(repo.state, "sizes.json")
-        if not os.path.exists(sizes) or time.time() - os.path.getmtime(sizes) > 3600:
-            wt.measure_sizes(repo)
+            _tick_steps(repo, phase)
+        except TickTimeout:
+            log("tick-timeout", phase=phase[0], s=round(time.time() - t0))
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, old)
+
+
+def _tick_steps(repo: Repo, phase: List[str]) -> None:
+    try:
+        gitx.git(repo.repo, "fetch", "--prune", "--no-tags", "-q", repo.remote, timeout=300)
+    except CmdError as e:
+        log("tick-fetch-failed", error=str(e))
+    phase[0] = "prune"
+    prune(repo)
+    phase[0] = "refresh"
+    gold = golden.current(repo)
+    stale = not gold or time.time() - gold["created_at"] > repo.refresh_every_h * 3600
+    if stale:
+        try:
+            golden.refresh(repo)
+        except (SystemExit, Exception) as e:  # a failed refresh must not stop the rest
+            log("refresh-failed", error=str(e))
+    phase[0] = "spares"
+    golden.fill_spares(repo)
+    phase[0] = "trash"
+    golden.drain_trash(repo)
+    phase[0] = "sizes"
+    wt.measure_sizes(repo, budget_s=repo.sizes_budget_s)
 
 
 def prune(repo: Repo, dry_run: bool = False) -> List[Tuple[str, str]]:

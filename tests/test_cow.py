@@ -379,6 +379,55 @@ class CowTest(unittest.TestCase):
         self.assertNotIn("tool", marker["reran"])
         self.assertEqual(gitx.status_lines(p), [])
 
+    def test_17_sizes_with_a_budget_measure_the_stalest_first(self):
+        a, b = wt.new(REPO, "size-a"), wt.new(REPO, "size-b")
+        self.assertTrue(a and b)
+        cache = wt.measure_sizes(REPO)  # every worktree the earlier tests left
+        for n in cache:
+            cache[n]["at"] = int(time.time())
+        cache["size-a"]["at"], cache["size-b"]["at"] = 100, 50
+        with open(os.path.join(REPO.state, "sizes.json"), "w") as f:
+            json.dump(cache, f)
+        # A spent budget still measures one worktree: the least recently measured.
+        after = wt.measure_sizes(REPO, budget_s=0)
+        self.assertGreater(after["size-b"]["at"], 50)
+        self.assertEqual(after["size-a"]["at"], 100)
+
+    def test_18_tick_stops_at_its_limit_and_frees_its_lock(self):
+        old_prune, old_max = agent.prune, REPO.tick_max_min
+        agent.prune = lambda repo: time.sleep(30)
+        REPO.tick_max_min = 1 / 60  # one second
+        t = time.time()
+        try:
+            agent.tick(REPO)
+        finally:
+            agent.prune, REPO.tick_max_min = old_prune, old_max
+        self.assertLess(time.time() - t, 15)
+        with open(os.environ["COW_LOG"]) as f:
+            last = json.loads(f.read().strip().splitlines()[-1].split(" ", 2)[2])
+        self.assertEqual((last["event"], last["phase"]), ("tick-timeout", "prune"))
+        from cow.util import flock
+        with flock(os.path.join(REPO.state, "tick.lock"), blocking=False) as got:
+            self.assertTrue(got)
+
+    def test_19_a_step_that_times_out_stops_what_it_started(self):
+        from cow.util import sh_step
+        pidfile = os.path.join(TMP, "bg.pid")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            sh_step(f"sleep 300 & echo $! > {pidfile}; wait", TMP,
+                    os.path.join(TMP, "step.log"), timeout=2)
+        with open(pidfile) as f:
+            pid = int(f.read())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(pid, 9)
+            self.fail("the step's background sleep outlived its timeout")
+
 
 if __name__ == "__main__":
     unittest.main()

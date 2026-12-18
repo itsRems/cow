@@ -363,9 +363,19 @@ def sizes_cache(repo: Repo) -> Dict:
     return read_json(os.path.join(repo.state, "sizes.json"), {})
 
 
-def measure_sizes(repo: Repo, names: Optional[List[str]] = None) -> Dict:
+def measure_sizes(repo: Repo, names: Optional[List[str]] = None,
+                  budget_s: Optional[float] = None) -> Dict:
+    """Measure each worktree's unique bytes; with budget_s, the least recently measured
+    first, stopping once budget_s has passed (always at least one). Measuring walks every
+    file: a full pass took 46 min for 154 worktrees on 12-18, longer under load."""
     cache = sizes_cache(repo)
-    for n in names if names is not None else cow_names(repo):
+    todo = list(names if names is not None else cow_names(repo))
+    if budget_s is not None:
+        todo.sort(key=lambda n: cache.get(n, {}).get("at", 0))
+    t0 = time.time()
+    for n in todo:
+        if budget_s is not None and n != todo[0] and time.time() - t0 > budget_s:
+            break
         cache[n] = {"bytes": sysfs.tree_private_bytes(repo.wt_dir(n)), "at": int(time.time())}
     for n in list(cache):
         if not is_cow(repo, n):
