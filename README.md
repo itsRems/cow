@@ -10,16 +10,15 @@ with the golden; deleting a worktree gives back exactly what it changed.
 It started as a replacement for [clove](https://github.com/pierre-borckmans/clove)'s
 per-clone disk images, which only ever grow (deleting files inside one frees nothing),
 die with "Device not configured" when the disk fills, and carried a full Rust `target/`
-into every clone. cow keeps clove's path layout and can adopt its clones.
+into every clone. cow keeps clove's path layout.
 
 ## Install
 
-Needs macOS on APFS, `git`, Python 3 (the system `/usr/bin/python3` is enough), and `gh`
-for PR-based pruning. No other dependencies.
+Needs macOS on APFS, `git`, [mise](https://mise.jdx.dev) (warm steps run under it), Go 1.23
+to build, and `gh` for PR-based pruning.
 
 ```sh
-git clone https://github.com/itsRems/cow ~/Dev/cow
-ln -s ~/Dev/cow/bin/cow ~/.local/bin/cow
+git clone https://github.com/itsRems/cow && cow/install.sh   # builds ~/.local/bin/cow
 cow init ~/Dev/myrepo            # writes ~/.cow/myrepo.json; worktrees go to ~/Dev/myrepo.cow
 cow refresh                      # builds the golden
 cow agents install               # optional: pruning, refresh and the disk watchdog
@@ -39,8 +38,9 @@ cow status                       # golden, spares, free disk, cargo cache, agent
 
 - **Golden:** a locked git worktree of `<remote>/<base>` under `<root>/.cow/golden/<gen>/`,
   added with hooks off and warmed by the `warm` steps. Refreshed when the base changed a
-  step's `watch` paths (at most every 30 min) and every 4 h when the base moved at all
-  (`cow refresh` by hand). A refresh carries the last golden forward: it checks out the new
+  step's `watch` paths (checked after every `cow new` and `cow rm` and by the tick, at most
+  every `refresh_gap_min`, 10) and every 4 h when the base moved at all (`cow refresh` by
+  hand). A refresh carries the last golden forward: it checks out the new
   base and runs only the steps whose inputs changed. Once a week (`refresh_full_every_h`),
   with `--force`, or when that fails, it is built from nothing. Never contains build output
   you don't want in every worktree.
@@ -48,19 +48,21 @@ cow status                       # golden, spares, free disk, cargo cache, agent
   APFS holds up every other program that creates or renames a file on the volume. One call
   over a 273k-entry tree held up an unrelated save for 10.7 s, and apps froze with it. cow
   never clones more than 256 entries in a call; the longest wait measured on the same tree
-  is then 13 ms (23 ms for the background clones, which also rest between calls).
+  is then 16 ms. Background clones also rest between calls.
 - **Recycling:** a removed worktree is nearly a spare already, so instead of deleting it and
   cloning another, cow unregisters it and puts back only what differs from the golden: any
   file whose size, mtime or mode differs or whose ctime is later than cow's own copy, and
-  any file the golden doesn't have (`.env*` included) is deleted. 7 s instead of a clone and
-  a 273k-file delete. Git then checks every tracked file before the tree is used. Retired
+  any file the golden doesn't have (`.env*` included) is deleted. Comparing 273k entries
+  takes 0.6 s: `getattrlistbulk(2)` lists a directory with every entry's size and times in
+  one call. Git then checks every tracked file before the tree is used. Retired
   goldens and spares go the same way. Up to `spares` + `recycle_keep` wait at a time, none
   when the disk is below `floor_gb`; the rest are deleted.
-- **Spares:** making a copy of ~250k files and refreshing its git index takes
-  ~25 s, so cow keeps copies made ahead of time. `cow new` renames one into place, writes
-  git's worktree registration, fetches, and checks out the branch: 2.5 s on a repo with
-  16k tracked files and 265k files in all, 1.7 s of it the fetch (`--no-fetch` skips it). A `warm` step reruns only when its `watch` paths differ
-  between the golden's commit and the branch.
+- **Spares:** a fresh copy of ~270k files takes 12 s (25 s in the background) and a recycled
+  one about 5 s, git's own check included, so cow keeps copies made ahead of time. `cow new`
+  renames one into place, writes git's worktree registration, fetches, and checks out the
+  branch: about 2 s on a repo with 17k tracked files, most of it the fetch (`--no-fetch`
+  skips it). A `warm` step reruns only when its `watch` paths differ between the golden's
+  commit and the branch.
 - **Rust:** each worktree's parent gets `.cargo/config.toml` setting `build.build-dir` to
   `<root>/.cow/cargo/<name>/{workspace-path-hash}`: intermediates live outside the worktree
   and go with `cow rm`; `target/` keeps only final binaries (APFS copies), so scripts that
@@ -93,7 +95,7 @@ empties the trash, at the lowest CPU priority, and not in the first 15 min after
 
 Three layers, later wins:
 
-1. Defaults in `cow/config.py`.
+1. Defaults in `config.go`.
 2. The repo's **pack**, a JSON file committed in the repo (`.cow/config.json`, or the
    path in `pack`), read from `<remote>/<base>`: what any checkout needs.
 3. This machine's `~/.cow/<name>.json`: `repo`, `root`, overrides, and `warm_add` /
@@ -114,30 +116,18 @@ Three layers, later wins:
 
 Steps run with `mise exec` in the worktree, so pinned tools apply. Other keys:
 `base`, `remote`, `spares`, `floor_gb`, `watchdog_gb`, `cargo_cap_gb`, `prune_grace_min`,
-`refresh_every_h`, `refresh_full_every_h`, `recycle_keep`, `boot_quiet_min`, `tick_max_min`,
+`refresh_every_h`, `refresh_gap_min`, `refresh_full_every_h`, `recycle_keep`, `boot_quiet_min`, `tick_max_min`,
 `sizes_budget_s`.
 
 ## Coming from clove
 
-```sh
-cow init ~/Dev/myrepo --root ~/Dev/myrepo.clove   # same paths as clove's clones
-cow migrate --dry-run                # what it would do, largest clone first
-cow migrate --dry-run --ended --mount   # mount merged/closed clones to check them
-cow migrate --limit 1                # one clone at a time
-```
-
-A clone that is clean, pushed, and whose PR merged or closed is removed with
-`clove rm --purge`. Any other clone is adopted: its staged and unstaged changes, untracked
-files and `.env*` files are saved under `~/.cow/<name>/adopt/`, its HEAD is pinned at
-`refs/cow/adopt/<name>`, `clove rm` moves it to clove's trash, a cow worktree takes the
-same path and gets the changes back, and only when `git status` matches is the clone
-emptied from clove's trash. Clones in use or that won't mount are skipped. It stops at the
-first surprise.
+The Python version of cow could adopt clove's clones (`cow migrate`). It is at the tag
+`python`.
 
 ## Tests
 
 ```sh
-COW_TEST_DIR=<a directory on an APFS volume> /usr/bin/python3 -m unittest discover -s tests
+./test.sh        # needs $TMPDIR on APFS
 ```
 
 Log: `~/Library/Logs/cow.log`.
