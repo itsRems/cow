@@ -70,6 +70,7 @@ def setUpModule():
         "repo": main, "root": os.path.join(TMP, "main.clove"), "subdir": "main",
         "github": "example/none", "spares": 1,
         "floor_gb": 1, "watchdog_gb": 1, "refresh_min_gb": 0.5, "spare_min_gb": 0.5,
+        "boot_quiet_min": 0,
         "warm": [
             {"name": "deps", "run": "mkdir -p node_modules/a && cat lock.txt > node_modules/a/v && "
                                     "for i in $(seq 1 300); do echo $i > node_modules/a/$i; done",
@@ -90,6 +91,7 @@ def setUpModule():
 
 def tearDownModule():
     if not os.environ.get("COW_KEEP"):
+        subprocess.run(["chmod", "-R", "u+w", TMP], capture_output=True)  # some are read-only
         shutil.rmtree(TMP, ignore_errors=True)
 
 
@@ -447,6 +449,159 @@ class CowTest(unittest.TestCase):
             self.assertFalse(agent.refresh_due(REPO))  # too young to replace yet
         finally:
             agent.REFRESH_MIN_GAP_S = old_gap
+
+    def _tree(self, name):
+        """A small tree with a big directory, links and a read-only directory."""
+        top = os.path.join(TMP, name)
+        for i in range(12):
+            os.makedirs(os.path.join(top, "big", f"d{i}"))
+            for j in range(40):
+                with open(os.path.join(top, "big", f"d{i}", f"f{j}"), "w") as f:
+                    f.write(f"{i}/{j}")
+        os.makedirs(os.path.join(top, "ro", "sub"))
+        with open(os.path.join(top, "ro", "sub", "x"), "w") as f:
+            f.write("x")
+        os.symlink("../big/d0/f0", os.path.join(top, "ro", "link"))
+        os.chmod(os.path.join(top, "ro", "sub", "x"), 0o444)
+        os.chmod(os.path.join(top, "ro", "sub"), 0o555)
+        os.chmod(os.path.join(top, "ro"), 0o555)
+        return top
+
+    def test_21_no_single_clone_call_covers_a_big_directory(self):
+        src, dst = self._tree("bounded"), os.path.join(TMP, "bounded-copy")
+        m = sysfs.scan(src)
+        calls, real = [], sysfs.clonefile
+
+        def spy(a, b):
+            real(a, b)
+            calls.append(sum(1 + len(f) + len(d) for _, d, f in os.walk(b)) or 1)
+
+        old, sysfs.CLONE_MAX_ENTRIES, sysfs.clonefile = sysfs.CLONE_MAX_ENTRIES, 64, spy
+        try:
+            sysfs.clone_tree(src, dst, m)
+        finally:
+            sysfs.CLONE_MAX_ENTRIES, sysfs.clonefile = old, real
+        self.assertEqual(sysfs.scan(dst), m)
+        self.assertGreater(len(calls), 10)
+        self.assertLessEqual(max(calls), 64)
+
+    def test_22_sync_restores_every_kind_of_change(self):
+        src, dst = self._tree("sync"), os.path.join(TMP, "sync-copy")
+        m = sysfs.scan(src)
+        sysfs.clone_tree(src, dst, m)
+        time.sleep(0.05)
+        since = time.time()
+        time.sleep(0.05)
+        self.assertEqual(sysfs.sync_tree(src, dst, m, since), 0)
+        # Same size, mtime put back: only the ctime tells.
+        p = os.path.join(dst, "big/d1/f1")
+        st = os.stat(p)
+        with open(p, "w") as f:
+            f.write("9/9")
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.unlink(os.path.join(dst, "big/d2/f2"))
+        shutil.rmtree(os.path.join(dst, "big/d3"))
+        os.unlink(os.path.join(dst, "big/d4/f4"))
+        os.makedirs(os.path.join(dst, "big/d4/f4/now-a-dir"))
+        os.chmod(os.path.join(dst, "big/d5/f5"), 0o755)
+        os.makedirs(os.path.join(dst, "extra/deep"))
+        with open(os.path.join(dst, "extra/deep/.env"), "w") as f:
+            f.write("SECRET")
+        os.chmod(os.path.join(dst, "ro"), 0o755)
+        os.unlink(os.path.join(dst, "ro/link"))
+        os.symlink("elsewhere", os.path.join(dst, "ro/link"))
+        self.assertEqual(sysfs.sync_tree(src, dst, m, since), 7)
+        self.assertEqual(sysfs.scan(dst), m)
+        self.assertEqual(read(p), "1/1")
+        self.assertEqual(subprocess.run(["diff", "-r", src, dst]).returncode, 0)
+        shutil.rmtree(os.path.join(dst, "big"))
+        os.makedirs(os.path.join(dst, "big"))
+        with self.assertRaises(sysfs.TooDifferent):
+            sysfs.sync_tree(src, dst, m, since, max_changes=3)
+
+    def test_23_a_removed_worktree_becomes_the_next_spare(self):
+        golden.refresh(REPO)
+        golden.fill_spares(REPO)
+        for d in golden._recyclable(REPO):
+            golden.trash(REPO, d, "test")
+        golden.drain_trash(REPO)
+        p = wt.new(REPO, "used")
+        git(p, "push", "-q", "origin", "used")
+        with open(os.path.join(p, "node_modules/a/7"), "w") as f:
+            f.write("tampered\n")
+        with open(os.path.join(p, ".env.local"), "w") as f:
+            f.write("SECRET\n")
+        ino = os.stat(os.path.join(p, "node_modules/a/8")).st_ino
+        self.assertEqual(wt.remove(REPO, "used"), [])
+        self.assertFalse(os.path.exists(os.path.join(REPO.root, "used")))
+        self.assertNotIn("used", git(REPO.repo, "worktree", "list"))
+        self.assertTrue(gitx.ref_exists(REPO.repo, "refs/heads/used"))
+        self.assertEqual(os.listdir(REPO.trash_dir), [])
+        self.assertEqual(golden.fill_spares(REPO), 1)
+        q = wt.new(REPO, "reborn")
+        self.assertEqual(os.stat(os.path.join(q, "node_modules/a/8")).st_ino, ino)  # same files
+        self.assertEqual(read(os.path.join(q, "node_modules/a/7")), "7\n")
+        self.assertFalse(os.path.exists(os.path.join(q, ".env.local")))
+        self.assertEqual(gitx.status_lines(q), [])
+        self.assertEqual(gitx.current_branch(q), "reborn")
+
+    def test_24_refresh_carries_the_golden_forward(self):
+        main = REPO.repo
+        golden.refresh(REPO)
+        golden.fill_spares(REPO)
+        golden.drain_trash(REPO)
+        before = golden.current(REPO)
+        commit(main, "lock.txt", "v4\n")
+        git(main, "push", "-q", "origin", "main")
+        g = golden.refresh(REPO)
+        self.assertEqual((g["how"], list(g["steps"])), ("carried forward", ["deps"]))
+        self.assertEqual(g["full_at"], before.get("full_at", before["created_at"]))
+        self.assertEqual(read(os.path.join(g["path"], "node_modules/a/v")), "v4\n")
+        self.assertEqual(gitx.status_lines(g["path"]), [])
+        self.assertTrue(gitx.is_locked(g["path"]))
+        self.assertEqual(os.listdir(REPO.trash_dir), [])  # the old golden is kept for reuse
+        self.assertEqual(golden._gens(REPO), [g["gen"]])
+        golden.fill_spares(REPO)
+        p = wt.new(REPO, "after-forward")
+        self.assertEqual(wt.marker(REPO, "after-forward")["reran"], [])
+        self.assertEqual(read(os.path.join(p, "node_modules/a/v")), "v4\n")
+        # When that fails, the golden is built from nothing instead.
+        commit(main, "lock.txt", "v5\n")
+        git(main, "push", "-q", "origin", "main")
+        real = golden._build
+
+        def flaky(repo, target, cur):
+            if cur:
+                raise RuntimeError("no")
+            return real(repo, target, cur)
+        golden._build = flaky
+        try:
+            g = golden.refresh(REPO)
+        finally:
+            golden._build = real
+        self.assertEqual((g["how"], sorted(g["steps"])), ("from nothing", ["deps", "gen", "tool"]))
+
+    def test_25_concurrent_news_without_a_spare(self):
+        golden.discard_spares(REPO, keep_gen=None)
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(3) as ex:
+            paths = list(ex.map(lambda n: wt.new(REPO, n), ["par-a", "par-b", "par-c"]))
+        for p in paths:
+            self.assertEqual(gitx.status_lines(p), [])
+            self.assertTrue(os.path.isfile(os.path.join(p, "node_modules/a/v")))
+
+    def test_26_no_tick_right_after_a_boot(self):
+        ran, old = [], agent._tick_steps
+        agent._tick_steps = lambda repo, phase: ran.append(1)
+        REPO.boot_quiet_min = 10**9
+        try:
+            agent.tick(REPO)
+            self.assertEqual(ran, [])
+            REPO.boot_quiet_min = 0
+            agent.tick(REPO)
+            self.assertEqual(ran, [1])
+        finally:
+            agent._tick_steps, REPO.boot_quiet_min = old, 0
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from typing import Dict, List, Optional
 
 from . import sysfs
@@ -57,6 +58,25 @@ def register_worktree(common: str, wt: str, admin_id: str, head: str, index_src:
         f.write(f"gitdir: {adm}\n")
     os.replace(tmp, gitfile)
     return adm
+
+
+def unregister_worktree(common: str, wt: str) -> bool:
+    """Forget a worktree (its private git dir) and leave its files. False when wt's .git
+    file and the registration don't point at each other: then nothing is touched."""
+    adm = admin_dir(wt)
+    if not adm or os.path.realpath(os.path.dirname(adm)) != \
+            os.path.realpath(os.path.join(common, "worktrees")):
+        return False
+    try:
+        with open(os.path.join(adm, "gitdir")) as f:
+            back = f.read().strip()
+    except OSError:
+        return False
+    if os.path.realpath(back) != os.path.realpath(os.path.join(wt, ".git")):
+        return False
+    shutil.rmtree(adm)
+    os.unlink(os.path.join(wt, ".git"))
+    return True
 
 
 def head_sha(wt: str) -> str:

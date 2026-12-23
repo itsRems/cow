@@ -11,7 +11,7 @@ from typing import Dict, List, Tuple
 from . import config, golden, gitx, prs, sysfs, wt
 from .config import Repo
 from .util import (CmdError, flock, log, notify, process_cwds, read_json, run, say,
-                   write_json)
+                   uptime_s, write_json)
 
 RUST_PROCS = {"cargo", "rustc", "rustdoc", "clippy-driver", "cargo-clippy"}
 NOTIFY_EVERY_S = 600
@@ -27,6 +27,9 @@ class TickTimeout(BaseException):
 
 def tick(repo: Repo) -> None:
     repo.ensure_dirs()
+    if uptime_s() < repo.boot_quiet_min * 60:
+        log("tick-waits", reason="just booted")
+        return
     with flock(os.path.join(repo.state, "tick.lock"), blocking=False) as got:
         if not got:
             return
@@ -63,9 +66,11 @@ def _tick_steps(repo: Repo, phase: List[str]) -> None:
     phase[0] = "spares"
     golden.fill_spares(repo)
     phase[0] = "trash"
+    golden.sweep_leftovers(repo)
     golden.drain_trash(repo)
-    phase[0] = "sizes"
-    wt.measure_sizes(repo, budget_s=repo.sizes_budget_s)
+    if repo.sizes_budget_s > 0:
+        phase[0] = "sizes"
+        wt.measure_sizes(repo, budget_s=repo.sizes_budget_s)
 
 
 def refresh_due(repo: Repo) -> bool:
@@ -99,6 +104,9 @@ def prune(repo: Repo, dry_run: bool = False) -> List[Tuple[str, str]]:
     cwds = process_cwds()
     grace = repo.prune_grace_min * 60
     out = []
+    # The same worktrees are kept tick after tick: log one only when its reasons change.
+    kept_path = os.path.join(repo.state, "kept.json")
+    before, kept = read_json(kept_path, {}), {}
     for n in names:
         b = branches[n]
         pr = info.get(b or "")
@@ -112,7 +120,9 @@ def prune(repo: Repo, dry_run: bool = False) -> List[Tuple[str, str]]:
             continue
         bl = wt.remove(repo, n, pr=pr, cwds=cwds, why=f"PR #{pr['number']} {pr['state'].lower()}")
         if bl:
-            log("prune-kept", name=n, pr=pr["number"], blockers=bl)
+            kept[n] = bl
+            if before.get(n) != bl:
+                log("prune-kept", name=n, pr=pr["number"], blockers=bl)
             out.append((n, "keep: " + "; ".join(bl)))
             continue
         out.append((n, f"removed (PR #{pr['number']} {pr['state'].lower()})"))
@@ -121,6 +131,8 @@ def prune(repo: Repo, dry_run: bool = False) -> List[Tuple[str, str]]:
                 gitx.git(repo.repo, "rev-parse", "-q", "--verify", f"refs/heads/{b}", check=False) \
                 == pr["headRefOid"] and not gitx.branch_checked_out_at(repo.repo, b):
             gitx.git(repo.repo, "branch", "-D", b, check=False)
+    if not dry_run:
+        write_json(kept_path, kept)
     return out
 
 

@@ -43,8 +43,17 @@ DEFAULTS: Dict = {
     # A tick that runs longer than this stops where it is (a half-built golden is removed)
     # and leaves the rest to the next one: on 12-18 one ran 3 h and held off refreshes.
     "tick_max_min": 45,
-    # Seconds of size measuring per tick, least recently measured worktrees first.
-    "sizes_budget_s": 120,
+    # Seconds of size measuring per tick, least recently measured worktrees first. 0 = none.
+    # Off by default: measuring reads every file's metadata, and only `cow list --size`
+    # shows the result.
+    "sizes_budget_s": 0,
+    # The golden is carried forward (checkout, then only the warm steps whose inputs
+    # changed). It is rebuilt from nothing this often, so nothing stale piles up in it.
+    "refresh_full_every_h": 168,
+    # Removed worktrees kept to be turned into the next spares, beyond the spares themselves.
+    "recycle_keep": 2,
+    # No tick this soon after a boot, while everything else is starting too.
+    "boot_quiet_min": 15,
     # A golden costs little when installs clone a store, but its steps write some files;
     # spares cost only metadata. Neither is made on a nearly full disk.
     "refresh_min_gb": 6,
@@ -77,6 +86,9 @@ class Repo:
     refresh_every_h: float
     tick_max_min: float
     sizes_budget_s: float
+    refresh_full_every_h: float
+    recycle_keep: int
+    boot_quiet_min: float
     refresh_min_gb: float
     spare_min_gb: float
     warm: List[Dict] = field(default_factory=list)
@@ -101,6 +113,10 @@ class Repo:
         return os.path.join(self.cow_dir, "trash")
 
     @property
+    def recycle_dir(self) -> str:
+        return os.path.join(self.cow_dir, "recycle")
+
+    @property
     def cargo_build_dir(self) -> str:
         return os.path.join(self.cow_dir, "cargo")
 
@@ -119,7 +135,7 @@ class Repo:
         return os.path.join(self.root, name, self.subdir)
 
     def ensure_dirs(self) -> None:
-        for d in (self.cow_dir, self.golden_dir, self.spares_dir, self.trash_dir,
+        for d in (self.cow_dir, self.golden_dir, self.spares_dir, self.recycle_dir, self.trash_dir,
                   self.cargo_build_dir, self.state):
             os.makedirs(d, exist_ok=True)
         # Keep Spotlight out of the golden, spares and caches.

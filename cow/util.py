@@ -4,6 +4,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -153,6 +154,25 @@ def detach(args: List[str]) -> None:
     with open(config.LOG_FILE, "a") as out:
         subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                          start_new_session=True, env=env())
+
+
+def set_background() -> None:
+    """Let everything else go first: lowest CPU priority for this process and what it starts.
+
+    Not macOS's own background class (PRIO_DARWIN_BG): its disk throttling made a 20 s clone
+    take over 4 min, and a `cow new` may be waiting for that clone.
+    """
+    try:
+        os.nice(20)
+    except OSError:
+        pass
+
+
+def uptime_s() -> float:
+    """Seconds since boot. Infinite when it can't be read, so nothing waits on it."""
+    p = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.boottime"], capture_output=True, text=True)
+    m = re.search(r"sec = (\d+)", p.stdout)
+    return time.time() - int(m.group(1)) if m else float("inf")
 
 
 def cow_argv() -> List[str]:

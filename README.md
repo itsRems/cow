@@ -38,11 +38,26 @@ cow status                       # golden, spares, free disk, cargo cache, agent
 ## How it works
 
 - **Golden:** a locked git worktree of `<remote>/<base>` under `<root>/.cow/golden/<gen>/`,
-  added with hooks off and warmed by the `warm` steps. Rebuilt when the base changed a
+  added with hooks off and warmed by the `warm` steps. Refreshed when the base changed a
   step's `watch` paths (at most every 30 min) and every 4 h when the base moved at all
-  (`cow refresh` by hand). Never contains build output you don't want in every worktree.
-- **Spares:** cloning a directory of ~250k files and refreshing its git index takes
-  ~25 s, so cow keeps clones made ahead of time. `cow new` renames one into place, writes
+  (`cow refresh` by hand). A refresh carries the last golden forward: it checks out the new
+  base and runs only the steps whose inputs changed. Once a week (`refresh_full_every_h`),
+  with `--force`, or when that fails, it is built from nothing. Never contains build output
+  you don't want in every worktree.
+- **Small clones:** `clonefile(2)` on a directory is one system call, and until it returns
+  APFS holds up every other program that creates or renames a file on the volume. One call
+  over a 273k-entry tree held up an unrelated save for 10.7 s, and apps froze with it. cow
+  never clones more than 256 entries in a call; the longest wait measured on the same tree
+  is then 13 ms (23 ms for the background clones, which also rest between calls).
+- **Recycling:** a removed worktree is nearly a spare already, so instead of deleting it and
+  cloning another, cow unregisters it and puts back only what differs from the golden: any
+  file whose size, mtime or mode differs or whose ctime is later than cow's own copy, and
+  any file the golden doesn't have (`.env*` included) is deleted. 7 s instead of a clone and
+  a 273k-file delete. Git then checks every tracked file before the tree is used. Retired
+  goldens and spares go the same way. Up to `spares` + `recycle_keep` wait at a time, none
+  when the disk is below `floor_gb`; the rest are deleted.
+- **Spares:** making a copy of ~250k files and refreshing its git index takes
+  ~25 s, so cow keeps copies made ahead of time. `cow new` renames one into place, writes
   git's worktree registration, fetches, and checks out the branch: 2.5 s on a repo with
   16k tracked files and 265k files in all, 1.7 s of it the fetch (`--no-fetch` skips it). A `warm` step reruns only when its `watch` paths differ
   between the golden's commit and the branch.
@@ -64,14 +79,15 @@ cow never deletes a worktree that holds uncommitted or untracked files, a HEAD t
 remote branch (or its PR's head) contains, an operation in progress (merge, rebase, …),
 a `git worktree lock`, or a process working in it. There is no `--force`.
 
-Every delete is a rename into `<root>/.cow/trash` followed by a delete that refuses any
-path outside `<root>`, symlinks and mount points. Branches stay, except a merged PR's
+Every delete is a rename into `<root>/.cow/trash` or `<root>/.cow/recycle` followed by a
+delete that refuses any path outside `<root>`, symlinks and mount points. Branches stay, except a merged PR's
 branch whose tip is the PR's head.
 
 The tick agent (every 15 min) removes worktrees whose PR merged or closed more than an
-hour ago and that pass those checks. It also refreshes the golden, refills spares, empties
-the trash and measures a slice of worktree sizes (`sizes_budget_s`, stalest first). A tick
-stops itself after `tick_max_min` (45) and logs `tick-timeout`; the next one carries on.
+hour ago and that pass those checks. It also refreshes the golden, refills spares and
+empties the trash, at the lowest CPU priority, and not in the first 15 min after a boot
+(`boot_quiet_min`). Set `sizes_budget_s` to also measure a slice of worktree sizes each tick
+(it reads every file's metadata; `cow list --size` measures on demand). A tick stops itself after `tick_max_min` (45) and logs `tick-timeout`; the next one carries on.
 
 ## Config
 
@@ -98,7 +114,8 @@ Three layers, later wins:
 
 Steps run with `mise exec` in the worktree, so pinned tools apply. Other keys:
 `base`, `remote`, `spares`, `floor_gb`, `watchdog_gb`, `cargo_cap_gb`, `prune_grace_min`,
-`refresh_every_h`, `tick_max_min`, `sizes_budget_s`.
+`refresh_every_h`, `refresh_full_every_h`, `recycle_keep`, `boot_quiet_min`, `tick_max_min`,
+`sizes_budget_s`.
 
 ## Coming from clove
 

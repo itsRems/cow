@@ -140,14 +140,8 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
             threads.append(th)
 
     t = time.time()
-    meta = golden.claim_spare(repo, d)
-    if meta:
-        timings["claim spare"] = time.time() - t
-    else:
-        say("no spare ready: cloning the golden now (~15 s)")
-        golden.make_spare(repo, gold, dest=d)
-        meta = read_json(os.path.join(d, "meta.json"), {})
-        timings["clone golden"] = time.time() - t
+    meta, ready = golden.spare_or_clone(repo, gold, d)
+    timings["claim spare" if ready else "clone golden"] = time.time() - t
     wt = repo.wt_path(name)
 
     try:
@@ -196,17 +190,10 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
         except RuntimeError as e:
             say(f"setup {step['name']} failed: {e}")
         timings[step["name"]] = time.time() - t
-    skipped = []
-    for step in repo.warm:
-        watch = step.get("watch", [])
-        if not gitx.changed_between(wt, meta["commit"], head, watch):
-            continue
-        if watch and not any(os.path.lexists(os.path.join(wt, w)) for w in watch):
-            # A branch older than the step itself: its inputs (often the script it runs)
-            # don't exist here, so there is nothing to rebuild and running it would fail.
-            say(f"skipping {step['name']}: none of its inputs are on this branch")
-            skipped.append(step["name"])
-            continue
+    due, skipped = golden.stale_steps(repo, wt, meta["commit"], head)
+    for n in skipped:
+        say(f"skipping {n}: none of its inputs are on this branch")
+    for step in due:
         say(f"rerunning {step['name']}: its inputs differ from the golden's")
         t = time.time()
         try:
@@ -220,7 +207,8 @@ def new(repo: Repo, spec: str, name: Optional[str] = None, base: Optional[str] =
     total = time.time() - t0
     write_json(os.path.join(d, MARKER), {
         "name": name, "branch": branch, "pr": pr_num, "created_at": int(time.time()),
-        "golden_gen": meta.get("gen"), "golden_commit": meta.get("commit"), "reran": reran, "skipped": skipped,
+        "golden_gen": meta.get("gen"), "golden_commit": meta.get("commit"),
+        "pristine_at": meta.get("pristine_at"), "reran": reran, "skipped": skipped,
         "timings_ms": {k: round(v * 1000) for k, v in timings.items()},
         "total_ms": round(total * 1000)})
     log("new", name=name, branch=branch, ms=round(total * 1000), spare="claim spare" in timings,
@@ -343,17 +331,21 @@ def remove(repo: Repo, name: str, pr: Optional[Dict] = None,
             return bl
         branch = gitx.current_branch(wt)
         sha = gitx.head_sha(wt)
-        # Let go of the branch now, so it can be deleted while the files drain.
-        gitx.git(wt, "checkout", "-q", "--detach", check=False)
-        moved = golden.move_worktree_to_trash(repo, wt, name)
-        if not moved:
-            return ["git worktree move failed; see the log"]
+        # Worktrees from before pristine_at was recorded: cow finished with the files, and
+        # wrote created_at, after it had cloned them.
+        m = marker(repo, name)
+        since = m.get("pristine_at") or m.get("created_at")
+        if not golden.recycle_worktree(repo, wt, name, since):
+            # Let go of the branch now, so it can be deleted while the files drain.
+            gitx.git(wt, "checkout", "-q", "--detach", check=False)
+            if not golden.move_worktree_to_trash(repo, wt, name):
+                return ["git worktree move failed; see the log"]
         _remove_shell(repo, d)
         cargo = os.path.join(repo.cargo_build_dir, name)
         if os.path.isdir(cargo):
             golden.trash(repo, cargo, f"cargo-{name}")
     log("rm", name=name, branch=branch, head=sha, why=why)
-    golden.drain_in_background(repo)
+    golden.fill_in_background(repo)
     return []
 
 

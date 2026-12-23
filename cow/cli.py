@@ -8,7 +8,7 @@ import sys
 import time
 
 from . import agent, config, golden, migrate, sysfs, wt
-from .util import cow_argv, log, say
+from .util import cow_argv, log, say, set_background
 
 HELP = """\
 cow: git worktrees that come up in a few seconds with dependencies and generated files
@@ -213,6 +213,8 @@ def main(argv=None) -> int:
                 print(f"{label}: {st}")
         return 0
 
+    if a.cmd in ("tick", "_fill-spares", "_drain"):
+        set_background()  # nobody is waiting for these
     if a.cmd == "tick":
         agent.tick(repo)
         return 0
@@ -221,6 +223,7 @@ def main(argv=None) -> int:
         return 0
     if a.cmd == "_fill-spares":
         golden.fill_spares(repo)
+        golden.drain_trash(repo)
         return 0
     if a.cmd == "_rewrite-cargo-configs":
         say(f"rewrote {wt.rewrite_cargo_configs(repo)} worktree cargo config(s)")
