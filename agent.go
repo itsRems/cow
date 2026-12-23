@@ -38,7 +38,7 @@ var tickPhases = []phase{
 	{"prune", func(r *Repo) error { _, err := r.prune(false); return err }},
 	{"refresh", (*Repo).refreshIfDue},
 	{"spares", func(r *Repo) error { _, err := r.fillSpares(); return err }},
-	{"trash", func(r *Repo) error { return errors.Join(r.sweepLeftovers(), r.drainTrash()) }},
+	{"trash", func(r *Repo) error { return errors.Join(r.sweepLeftovers(), r.dropUnshared(), r.drainTrash()) }},
 	{"sizes", func(r *Repo) error {
 		if r.SizesBudgetS <= 0 {
 			return nil

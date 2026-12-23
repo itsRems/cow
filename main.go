@@ -298,6 +298,7 @@ func (r *Repo) cmdStatus() {
 	fmt.Printf("free      %s (new refuses below %g GB, watchdog acts below %g GB)\n",
 		gb(freeBytes(r.Root)), r.FloorGB, r.WatchdogGB)
 	fmt.Printf("cargo     %s in %s (reset above %g GB)\n", gb(r.cargoBytes()), r.cargoDir(), r.CargoCapGB)
+	fmt.Printf("shared    %d (of %d in the config)\n", len(visible(r.sharedDir())), len(r.Share))
 	trash, _ := os.ReadDir(r.trashDir())
 	fmt.Printf("trash     %d pending deletion\n", len(trash))
 	fmt.Printf("worktrees %d\n", len(r.worktrees()))

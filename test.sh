@@ -7,7 +7,7 @@ bin=$(mktemp -d)
 trap 'rm -rf "$bin"' EXIT
 go vet .
 go test -c -o "$bin/t" .
-half='^Test(Golden|New|Rerun|Rm|Prune|RefreshMoves|Sizes|Spares|Pack|Old|Step)'
+half='^Test(Golden|New|Rerun|Rm|Prune|RefreshMoves|Sizes|Spares|Pack|Old|Step|Shared)'
 "$bin/t" -test.run "$half" >"$bin/a" 2>&1 & a=$!
 "$bin/t" -test.skip "$half" >"$bin/b" 2>&1 & b=$!
 ok=0

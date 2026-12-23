@@ -16,6 +16,9 @@ import (
 	"time"
 )
 
+// A --base that is a commit, not a branch.
+var shaLike = regexp.MustCompile(`^[0-9a-f]{7,40}$`)
+
 const markerFile = ".cow.json"
 
 var goodName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
@@ -202,9 +205,18 @@ func (r *Repo) newWorktree(spec string, o newOpts) (string, error) {
 
 	// Fetch while the tree is put in place.
 	base := strings.TrimPrefix(orDefault(o.base, r.Base), r.Remote+"/")
+	commit := shaLike.MatchString(base)
+	if commit && !o.noFetch && refSHA(r.ctx, r.Repo, base+"^{commit}") == "" {
+		if _, err := gitFor(r.ctx, time.Minute, r.Repo, "fetch", "--no-tags", "-q", "--no-write-fetch-head",
+			r.Remote, base); err != nil {
+			return "", refuse("no commit %s here or on %s", base, r.Remote)
+		}
+	}
 	fetches := map[string]error{}
 	if !o.noFetch {
-		fetches[base] = nil
+		if !commit {
+			fetches[base] = nil
+		}
 		if branch != "" && !local {
 			fetches[branch] = nil
 		}
@@ -251,6 +263,9 @@ func (r *Repo) newWorktree(spec string, o newOpts) (string, error) {
 			args = append(args, "-b", branch, "--track", r.Remote+"/"+branch)
 		default:
 			start := r.Remote + "/" + base
+			if commit {
+				start = base
+			}
 			if fetches[base] != nil {
 				say("fetch of %s failed; starting from the last fetched %s", base, start)
 			}

@@ -233,6 +233,9 @@ func (r *Repo) build(target string, cur *golden) (g *golden, err error) {
 		}
 		g.Steps[s.Name] = round1(took)
 	}
+	if err := r.shareAll(g); err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	g.CreatedAt, g.PristineAt, g.TotalS = now.Unix(), epoch(now), round1(now.Sub(t0))
 	if g.FullAt == 0 {
@@ -652,7 +655,7 @@ func (r *Repo) spareOrClone(g *golden, dest string) (s *spare, ready bool, err e
 		s, err := r.claimSpare(dest)
 		if ok {
 			if s == nil && err == nil {
-				s, err = r.makeSpare(g, dest, true, noPause)
+				s, err = r.makeSpare(g, dest, true, nil)
 			}
 			unlock()
 		}
@@ -739,7 +742,7 @@ func (r *Repo) worktreeToTrash(wt, label string) bool {
 // sweepLeftovers trashes trees a killed cow (or a crash of the Mac) left half made, after a
 // day.
 func (r *Repo) sweepLeftovers() error {
-	for _, top := range []string{r.sparesDir(), r.recycleDir()} {
+	for _, top := range []string{r.sparesDir(), r.recycleDir(), r.sharedDir()} {
 		ents, err := os.ReadDir(top)
 		if err != nil {
 			return err

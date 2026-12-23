@@ -113,8 +113,10 @@ func setup() {
 			{"deps", "mkdir -p node_modules/a && cat lock.txt > node_modules/a/v && " +
 				"for i in $(seq 1 300); do echo $i > node_modules/a/$i; done", []string{"lock.txt"}},
 			{"gen", "mkdir -p generated && echo gen > generated/out && echo x > pkg/9/out.gen", []string{"pkg/0"}},
-			{"tool", "sh tools/build.sh", []string{"tools/build.sh"}},
+			{"tool", "sh tools/build.sh && { [ -d node_modules/sdk ] || { mkdir -p node_modules/sdk/include && " +
+				"echo v1 > node_modules/sdk/include/x.h; }; }", []string{"tools/build.sh"}},
 		},
+		"share": []string{"node_modules/sdk"},
 	}))
 	repo = must(loadRepo(context.Background(), "t"))
 	must(repo.refresh(false))
@@ -195,6 +197,12 @@ func TestNewAfterAFailedOne(t *testing.T) {
 	equal(t, exists(repo.wtDir("on-rb")), false)
 	// The failed one is still in the trash, and registered.
 	p := must(repo.newWorktree("on-rb", newOpts{base: "origin/remote-b"}))
+	q := must(repo.newWorktree("on-commit", newOpts{base: sh(p, "git", "rev-parse", "HEAD")}))
+	equal(t, exists(q+"/pkg/rb.txt"), true)
+	equal(t, currentBranch(repo.ctx, q), "on-commit")
+	if _, err := repo.newWorktree("on-nothing", newOpts{base: strings.Repeat("ab", 20)}); err == nil {
+		t.Fatal("made a worktree from an unknown commit")
+	}
 	equal(t, exists(p+"/pkg/rb.txt"), true)
 	wantClean(t, p)
 }
@@ -505,6 +513,54 @@ func tree(name string) string {
 	return top
 }
 
+func TestShared(t *testing.T) {
+	ids := visible(repo.sharedDir())
+	equal(t, len(ids), 1)
+	holder := repo.sharedDir() + "/" + ids[0]
+	p := newWT(t, "sharer")
+	wantClean(t, p)
+	equal(t, must(os.Readlink(p+"/node_modules/sdk")), holder+"/tree")
+	equal(t, read(p+"/node_modules/sdk/include/x.h"), "v1\n")
+	// Nothing reached through a worktree can change or delete it.
+	for _, cmd := range []string{"echo x > sdk/include/x.h", "touch sdk/new", "rm -rf sdk/"} {
+		if exec.Command("sh", "-c", "cd "+p+"/node_modules && "+cmd).Run() == nil {
+			t.Errorf("%s worked", cmd)
+		}
+	}
+	equal(t, read(holder+"/tree/include/x.h"), "v1\n")
+
+	// The same contents again, as after a build from nothing: the same shared copy.
+	g := repo.currentGolden()
+	check(os.Remove(g.path + "/node_modules/sdk"))
+	write(g.path+"/node_modules/sdk/include/x.h", "v1\n")
+	check(repo.share(g.path, "node_modules/sdk"))
+	equal(t, visible(repo.sharedDir()), ids)
+	equal(t, must(os.Readlink(g.path+"/node_modules/sdk")), holder+"/tree")
+
+	// What can't be shared stays as it was.
+	before := must(scan(g.path + "/pkg"))
+	for _, rel := range []string{"pkg/1", "../x", "/etc"} { // tracked; outside
+		if repo.share(g.path, rel) == nil {
+			t.Errorf("shared %s", rel)
+		}
+	}
+	equal(t, must(scan(g.path+"/pkg")), before)
+	check(repo.share(g.path, "node_modules/nope"))
+
+	// A version nothing links to goes after a day, not before; the used one stays.
+	old := repo.sharedDir() + "/0ld"
+	write(old+"/tree/x", "")
+	check(os.Chmod(old+"/tree", 0o555))
+	check(writeJSON(old+"/meta.json", sharedMeta{"node_modules/sdk"}))
+	check(repo.dropUnshared())
+	equal(t, exists(old+"/unused") && !exists(holder+"/unused"), true)
+	day := time.Now().Add(-25 * time.Hour)
+	check(os.Chtimes(old+"/unused", day, day))
+	check(repo.dropUnshared())
+	check(repo.drainTrash())
+	equal(t, visible(repo.sharedDir()), ids)
+}
+
 func TestNoCloneCallIsBig(t *testing.T) {
 	src, dst := tree("bounded"), tmp+"/bounded-copy"
 	m := must(scan(src))
@@ -514,13 +570,16 @@ func TestNoCloneCallIsBig(t *testing.T) {
 	real, limit := cloneFile, cloneMaxEntries
 	defer func() { cloneFile, cloneMaxEntries = real, limit }()
 	cloneMaxEntries = 64
+	var mu sync.Mutex
 	cloneFile = func(a, b string) error {
+		mu.Lock()
+		defer mu.Unlock()
 		n := 0
 		filepath.WalkDir(a, func(string, fs.DirEntry, error) error { n++; return nil })
 		calls = append(calls, n)
 		return real(a, b)
 	}
-	check(cloneTree(repo.ctx, src, dst, m, "", noPause))
+	check(cloneTree(repo.ctx, src, dst, m, "", nil))
 	equal(t, must(scan(dst)), m)
 	if len(calls) < 11 || slices.Max(calls) > 64 {
 		t.Fatal(calls)
@@ -530,11 +589,11 @@ func TestNoCloneCallIsBig(t *testing.T) {
 func TestSyncRestoresEveryKindOfChange(t *testing.T) {
 	src, dst := tree("sync"), tmp+"/sync-copy"
 	m := must(scan(src))
-	check(cloneTree(repo.ctx, src, dst, m, "", noPause))
+	check(cloneTree(repo.ctx, src, dst, m, "", nil))
 	time.Sleep(50 * time.Millisecond)
 	since := time.Now()
 	time.Sleep(50 * time.Millisecond)
-	sync := func(max int) (int, error) { return syncTree(repo.ctx, src, dst, m, since, max, noPause) }
+	sync := func(max int) (int, error) { return syncTree(repo.ctx, src, dst, m, since, max, nil) }
 	equal(t, must(sync(0)), 0)
 	// Same size, mtime put back: only the ctime tells.
 	p := dst + "/big/d1/f1"

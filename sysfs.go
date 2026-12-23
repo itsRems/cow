@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -350,35 +351,20 @@ func (m manifest) save(path string) error {
 // ---------- cloning and syncing ----------
 
 // pauser runs after every clone call with the time it took, so background work can leave
-// gaps for everyone else.
+// gaps for everyone else. Nil means someone is waiting: no gaps.
 type pauser func(took time.Duration)
-
-func noPause(time.Duration) {}
 
 // cloneTree clones src/rel to dst/rel in calls of at most cloneMaxEntries entries. dst/rel
 // must not exist.
 func cloneTree(ctx context.Context, src, dst string, m manifest, rel string, pause pauser) error {
-	timed := func(r string) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		t := time.Now()
-		if err := cloneFile(filepath.Join(src, r), filepath.Join(dst, r)); err != nil {
-			return err
-		}
-		pause(time.Since(t))
-		return nil
-	}
-	var made []string
+	var made, calls []string
 	stack := []string{rel}
 	for len(stack) > 0 {
 		r := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
 		d := m[r]
 		if r != "" && d.Count < cloneMaxEntries {
-			if err := timed(r); err != nil {
-				return err
-			}
+			calls = append(calls, r)
 			continue
 		}
 		if err := os.Mkdir(filepath.Join(dst, r), 0o755); err != nil {
@@ -386,16 +372,48 @@ func cloneTree(ctx context.Context, src, dst string, m manifest, rel string, pau
 		}
 		made = append(made, r)
 		for _, e := range d.Entries {
-			sub := join(r, e.Name)
-			if e.Kind == kindDir {
+			if sub := join(r, e.Name); e.Kind == kindDir {
 				stack = append(stack, sub)
-			} else if err := timed(sub); err != nil {
-				return err
+			} else {
+				calls = append(calls, sub)
 			}
 		}
 	}
-	for i := len(made) - 1; i >= 0; i-- { // modes last: a read-only directory can't be filled
-		if err := unix.Chmod(filepath.Join(dst, made[i]), m[made[i]].Mode); err != nil {
+	// Two at once take about three quarters of the time and hold up other programs no
+	// longer. Four gain nothing more.
+	workers := 1
+	if pause == nil {
+		workers = 2
+	}
+	var next atomic.Int64
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for errs[w] == nil {
+				i := int(next.Add(1)) - 1
+				if i >= len(calls) {
+					return
+				}
+				if errs[w] = ctx.Err(); errs[w] != nil {
+					return
+				}
+				t := time.Now()
+				errs[w] = cloneFile(filepath.Join(src, calls[i]), filepath.Join(dst, calls[i]))
+				if pause != nil {
+					pause(time.Since(t))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for _, r := range slices.Backward(made) { // modes last: a read-only directory can't be filled
+		if err := unix.Chmod(filepath.Join(dst, r), m[r].Mode); err != nil {
 			return err
 		}
 	}

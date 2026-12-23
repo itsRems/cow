@@ -84,6 +84,10 @@ type Repo struct {
 
 	Warm  []step `json:"warm"`  // builds the golden
 	Setup []step `json:"setup"` // runs in every new worktree (cheap things keyed by path)
+
+	// Ignored directories of the golden that worktrees link to instead of copying: big, and
+	// never written to.
+	Share []string `json:"share"`
 }
 
 var machineOnly = []string{"repo", "root", "subdir", "github", "pack"}
@@ -141,7 +145,7 @@ func (r *Repo) with(ctx context.Context) *Repo {
 func (r *Repo) cleanup() *Repo { return r.with(context.WithoutCancel(r.ctx)) }
 
 func (r *Repo) ensureDirs() error {
-	for _, d := range []string{r.goldenDir(), r.sparesDir(), r.recycleDir(), r.trashDir(), r.cargoDir(), r.state()} {
+	for _, d := range []string{r.goldenDir(), r.sparesDir(), r.recycleDir(), r.sharedDir(), r.trashDir(), r.cargoDir(), r.state()} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return err
 		}

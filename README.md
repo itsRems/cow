@@ -29,6 +29,7 @@ cow agents install               # optional: pruning, refresh and the disk watch
 ```sh
 cow new feat/thing               # prints ~/Dev/myrepo.cow/feat-thing/myrepo
 cow new pr:123                   # a PR's branch, as pr-123
+cow new fix/thing --base 1a2b3c4 # from a branch or a commit other than the base's tip
 cow list --size                  # branch, PR, changes, pushed, unique bytes per worktree
 cow rm feat-thing                # refused while anything would be lost
 cow status                       # golden, spares, free disk, cargo cache, agents
@@ -63,6 +64,12 @@ cow status                       # golden, spares, free disk, cargo cache, agent
   branch: about 2 s on a repo with 17k tracked files, most of it the fetch (`--no-fetch`
   skips it). A `warm` step reruns only when its `watch` paths differ between the golden's
   commit and the branch.
+- **Shared directories:** `share` in the config names ignored directories of the golden that
+  are big and never written to, such as a downloaded SDK. cow keeps one read-only copy of
+  each version under `<root>/.cow/shared/<hash>/` and puts a link in every worktree. A new
+  version gets its own copy, so older branches keep theirs; one that nothing links to goes
+  after a day. Don't list anything a build writes into, or that a tool resolves to its real
+  path (`node_modules`).
 - **Rust:** each worktree's parent gets `.cargo/config.toml` setting `build.build-dir` to
   `<root>/.cow/cargo/<name>/{workspace-path-hash}`: intermediates live outside the worktree
   and go with `cow rm`; `target/` keeps only final binaries (APFS copies), so scripts that
@@ -110,7 +117,8 @@ Three layers, later wins:
   ],
   "setup": [
     {"name": "direnv-allow", "run": "if [ -f .envrc ]; then direnv allow . ; fi"}
-  ]
+  ],
+  "share": ["vendor/big-sdk"]
 }
 ```
 
