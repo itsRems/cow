@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -144,6 +145,23 @@ func main() {
 	os.Exit(1)
 }
 
+// afterInit says what a new config holds and what to do next.
+func afterInit(ctx context.Context, p string) error {
+	r, err := loadRepo(ctx, strings.TrimSuffix(filepath.Base(p), ".json"))
+	if err != nil {
+		return err
+	}
+	say("wrote %s (base %s, worktrees in %s)", p, r.Base, r.Root)
+	for _, s := range r.Warm {
+		say("  %s: %s", s.Name, s.Run)
+	}
+	if len(r.Warm) == 0 {
+		say("no install step: worktrees will only hold the checkout. Add yours under \"warm\" in that file.")
+	}
+	say("next: cow refresh, then cow agents install")
+	return nil
+}
+
 func dispatch(ctx context.Context, c cmdline) (int, error) {
 	if c.cmd == "" {
 		fmt.Print(help)
@@ -152,7 +170,7 @@ func dispatch(ctx context.Context, c cmdline) (int, error) {
 	if c.cmd == "init" {
 		p, err := initRepo(ctx, c.args[0], c.flags["name"], c.flags["root"], c.flags["pack"])
 		if err == nil {
-			say("wrote %s; next: cow refresh, then cow agents install", p)
+			err = afterInit(ctx, p)
 		}
 		return 0, err
 	}
@@ -168,6 +186,7 @@ func dispatch(ctx context.Context, c cmdline) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	allowFullCopies = r.FullCopies
 	switch c.cmd {
 	case "new":
 		path, err := r.newWorktree(c.args[0], newOpts{name: c.flags["name"], base: c.flags["base"],

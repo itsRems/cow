@@ -26,6 +26,7 @@ Needs `git`, Go 1.23 to build, and `gh` for PR-based pruning. With
 ```sh
 git clone https://github.com/itsRems/cow && cow/install.sh   # builds ~/.local/bin/cow
 cow init ~/Dev/myrepo            # writes ~/.cow/myrepo.json; worktrees go to ~/Dev/myrepo.cow
+                                 # it guesses the install step from your lockfile: check it there
 cow refresh                      # builds the golden
 cow agents install               # optional: pruning, refresh and the disk watchdog
 ```

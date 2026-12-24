@@ -119,6 +119,7 @@ func setup() {
 		"share": []string{"node_modules/sdk"},
 	}))
 	repo = must(loadRepo(context.Background(), "t"))
+	allowFullCopies = repo.FullCopies
 	must(repo.refresh(false))
 	must(repo.fillSpares())
 }
@@ -358,7 +359,7 @@ func TestPackFromBaseAndMachineAdditions(t *testing.T) {
 	commitToMain(".cow/config.json", `{"setup": [{"name": "from-pack", "run": "touch from-pack"}],
 		"spares": 3, "repo": "/ignored/in/a/pack"}`)
 	check(writeJSON(configPath("layered"), map[string]any{"repo": repo.Repo, "root": repo.Root,
-		"github": "example/none", "warm": repo.Warm, "spares": 1, "full_copies": repo.FullCopies,
+		"github": "example/none", "warm": repo.Warm, "spares": 1,
 		"setup_add": []step{{Name: "mine", Run: "touch from-machine"}}}))
 	r := must(loadRepo(repo.ctx, "layered"))
 	equal(t, []string{r.Setup[0].Name, r.Setup[1].Name}, []string{"from-pack", "mine"})
@@ -736,4 +737,24 @@ func TestParse(t *testing.T) {
 		}
 	}
 	equal(t, must(parse([]string{"new", "--help"})).cmd, "")
+}
+
+func TestInitReadsTheRepo(t *testing.T) {
+	src, clone := tmp+"/init-src", tmp+"/init-clone"
+	sh(tmp, "git", "init", "-q", "-b", "trunk", src)
+	identity(src)
+	commit(src, "package-lock.json", "{}\n")
+	sh(tmp, "git", "clone", "-q", src, clone)
+	p := must(initRepo(repo.ctx, clone, "guessed", "", ""))
+	r := must(loadRepo(repo.ctx, "guessed"))
+	equal(t, r.Base, "trunk")
+	equal(t, len(r.Warm), 1)
+	equal(t, r.Warm[0].Watch, []string{"package-lock.json"})
+	check(afterInit(repo.ctx, p))
+	// A pack in the repo has the say.
+	commit(src, ".cow/config.json", `{"warm": [{"name": "own", "run": "true"}]}`)
+	sh(clone, "git", "pull", "-q")
+	must(initRepo(repo.ctx, clone, "packed", "", ""))
+	r = must(loadRepo(repo.ctx, "packed"))
+	equal(t, r.Warm[0].Name, "own")
 }

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -270,7 +271,6 @@ func loadRepo(ctx context.Context, name string) (*Repo, error) {
 	r.Warm = append(slices.Clip(r.Warm), add.Warm...)
 	r.Setup = append(slices.Clip(r.Setup), add.Setup...)
 	r.ctx, r.Name, r.Repo = ctx, name, first.Repo
-	allowFullCopies = r.FullCopies
 	r.Root = expand(orDefault(r.Root, r.Repo+".cow"))
 	r.Subdir = orDefault(r.Subdir, filepath.Base(r.Repo))
 	if r.Github == "" {
@@ -302,11 +302,54 @@ func initRepo(ctx context.Context, path, name, root, pack string) (string, error
 		Repo string `json:"repo"`
 		Root string `json:"root,omitempty"`
 		Pack string `json:"pack,omitempty"`
+		Base string `json:"base,omitempty"`
+		Warm []step `json:"warm,omitempty"`
 	}{Repo: repo, Pack: pack}
+	d := defaults()
+	base := d.Base
+	if ref, err := git(ctx, repo, "symbolic-ref", "-q", "refs/remotes/"+d.Remote+"/HEAD"); err == nil {
+		if b := strings.TrimPrefix(ref, "refs/remotes/"+d.Remote+"/"); b != d.Base {
+			data.Base, base = b, b
+		}
+	}
+	// A repo with a pack says itself how to warm a checkout.
+	tip := "refs/remotes/" + d.Remote + "/" + base
+	has := func(path string) bool {
+		_, err := git(ctx, repo, "cat-file", "-e", tip+":"+path)
+		return err == nil
+	}
+	if packAt := orDefault(pack, d.Pack); !has(packAt) && !exists(filepath.Join(repo, packAt)) {
+		data.Warm = guessWarm(has)
+	}
 	if root != "" {
 		data.Root = expand(root)
 	}
 	return p, writeJSON(p, data)
+}
+
+// guessWarm picks the install step for the lockfile at the top of a repo.
+func guessWarm(has func(path string) bool) []step {
+	for _, g := range []struct{ lock, run string }{
+		{"pnpm-lock.yaml", "pnpm install --frozen-lockfile --prefer-offline"},
+		{"bun.lock", "bun install --frozen-lockfile"},
+		{"yarn.lock", "yarn install --immutable || yarn install --frozen-lockfile"},
+		{"package-lock.json", "npm ci --prefer-offline --no-audit --no-fund"},
+		{"uv.lock", "uv sync --frozen"},
+	} {
+		if has(g.lock) {
+			return []step{{Name: "install", Run: g.run, Watch: []string{g.lock}}}
+		}
+	}
+	return nil
+}
+
+// jobPath is the PATH for background jobs. mise finds a repo's tools by itself; without it
+// they are wherever this shell found them.
+func jobPath() string {
+	if _, err := exec.LookPath("mise"); err == nil {
+		return basePath
+	}
+	return os.Getenv("PATH")
 }
 
 // resolveName picks the config: --repo, else COW_REPO, else the one whose repo or root

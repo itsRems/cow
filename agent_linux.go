@@ -21,7 +21,7 @@ func unitTexts(j agentJob, exe, repo string) (service, timer string) {
 	}
 	service = "[Unit]\nDescription=cow " + j.Command + "\n\n[Service]\nType=oneshot\n" +
 		"ExecStart=" + q(exe) + " --repo " + q(repo) + " " + j.Command + "\n" +
-		env("PATH", basePath) + env("COW_HOME", cowHome) + env("COW_LOG", logFile) +
+		env("PATH", jobPath()) + env("COW_HOME", cowHome) + env("COW_LOG", logFile) +
 		fmt.Sprintf("Nice=%d\n", j.Nice)
 	if j.LowIO {
 		service += "IOSchedulingClass=idle\n"

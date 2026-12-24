@@ -51,7 +51,7 @@ func plistText(j agentJob, exe, repo string) ([]byte, error) {
 		agentJob
 		Args            []string
 		Log, Path, Home string
-	}{j, []string{exe, "--repo", repo, j.Command}, logFile, basePath, home})
+	}{j, []string{exe, "--repo", repo, j.Command}, logFile, jobPath(), home})
 	return b.Bytes(), err
 }
 

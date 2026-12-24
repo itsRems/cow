@@ -8,3 +8,7 @@ mkdir -p "$(dirname "$to")"
 go build -trimpath -o "$to.new" .
 mv -f "$to.new" "$to"
 echo "installed $to"
+case ":$PATH:" in
+*":$(dirname "$to"):"*) ;;
+*) echo "$(dirname "$to") is not on your PATH: add it in your shell's profile" ;;
+esac
