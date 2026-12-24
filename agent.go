@@ -3,18 +3,14 @@ package main
 // Background jobs: the tick (prune, refresh, spares, trash) and the disk watchdog.
 
 import (
-	"bytes"
 	"context"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"syscall"
-	"text/template"
 	"time"
 )
 
@@ -195,31 +191,6 @@ type proc struct {
 	args string
 }
 
-func processes(ctx context.Context) map[int]proc {
-	res, _ := run(ctx, cmdOpts{mayFail: true, timeout: time.Minute}, "ps", "-axo", "pid=,ppid=,comm=")
-	args, _ := run(ctx, cmdOpts{mayFail: true, timeout: time.Minute}, "ps", "-axo", "pid=,args=")
-	argsOf := map[int]string{}
-	for _, l := range args.lines() {
-		pid, rest, _ := strings.Cut(strings.TrimSpace(l), " ")
-		if n, err := strconv.Atoi(pid); err == nil {
-			argsOf[n] = rest
-		}
-	}
-	out := map[int]proc{}
-	for _, l := range res.lines() {
-		f := strings.Fields(l)
-		if len(f) < 3 {
-			continue
-		}
-		pid, err1 := strconv.Atoi(f[0])
-		ppid, err2 := strconv.Atoi(f[1])
-		if err1 == nil && err2 == nil {
-			out[pid] = proc{ppid, filepath.Base(strings.Join(f[2:], " ")), argsOf[pid]}
-		}
-	}
-	return out
-}
-
 // rustBuilds finds cargo processes working in a worktree (cwd or args under root), plus
 // their children, parents first.
 func (r *Repo) rustBuilds() []int {
@@ -308,7 +279,9 @@ func rustRunning(ctx context.Context) bool {
 	return false
 }
 
-// ---------- launchd ----------
+// ---------- installing them ----------
+
+// agentsInstall, agentsUninstall and agentsStatus are per system: launchd or systemd.
 
 type agentJob struct {
 	Label, Command string
@@ -319,98 +292,4 @@ type agentJob struct {
 var agentJobs = []agentJob{
 	{Label: "dev.cow.watchdog", Command: "watchdog", Every: 60},
 	{Label: "dev.cow.tick", Command: "tick", Every: 900, Nice: 10, LowIO: true},
-}
-
-var plist = template.Must(template.New("plist").Funcs(template.FuncMap{
-	"xml": func(s string) (string, error) {
-		var b bytes.Buffer
-		err := xml.EscapeText(&b, []byte(s))
-		return b.String(), err
-	},
-}).Parse(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key><string>{{xml .Label}}</string>
-	<key>ProgramArguments</key>
-	<array>
-{{- range .Args}}
-		<string>{{xml .}}</string>
-{{- end}}
-	</array>
-	<key>StartInterval</key><integer>{{.Every}}</integer>
-	<key>RunAtLoad</key><true/>
-	<key>StandardOutPath</key><string>{{xml .Log}}</string>
-	<key>StandardErrorPath</key><string>{{xml .Log}}</string>
-	<key>EnvironmentVariables</key>
-	<dict>
-		<key>PATH</key><string>{{xml .Path}}</string>
-		<key>HOME</key><string>{{xml .Home}}</string>
-	</dict>
-	<key>ProcessType</key><string>Background</string>
-	<key>LowPriorityIO</key>{{if .LowIO}}<true/>{{else}}<false/>{{end}}
-	<key>Nice</key><integer>{{.Nice}}</integer>
-</dict>
-</plist>
-`))
-
-func plistText(j agentJob, exe, repo string) ([]byte, error) {
-	var b bytes.Buffer
-	err := plist.Execute(&b, struct {
-		agentJob
-		Args            []string
-		Log, Path, Home string
-	}{j, []string{exe, "--repo", repo, j.Command}, logFile, basePath, home})
-	return b.Bytes(), err
-}
-
-func plistPath(label string) string {
-	return filepath.Join(home, "Library/LaunchAgents", label+".plist")
-}
-
-func guiDomain() string { return fmt.Sprintf("gui/%d", os.Getuid()) }
-
-func (r *Repo) agentsInstall() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	for _, j := range agentJobs {
-		text, err := plistText(j, exe, r.Name)
-		if err != nil {
-			return err
-		}
-		if err := writeFileAtomic(plistPath(j.Label), text); err != nil {
-			return err
-		}
-		run(r.ctx, cmdOpts{mayFail: true}, "launchctl", "bootout", guiDomain()+"/"+j.Label)
-		if _, err := run(r.ctx, cmdOpts{}, "launchctl", "bootstrap", guiDomain(), plistPath(j.Label)); err != nil {
-			return err
-		}
-		say("%s: loaded", j.Label)
-	}
-	return nil
-}
-
-func agentsUninstall(ctx context.Context) error {
-	for _, j := range agentJobs {
-		run(ctx, cmdOpts{mayFail: true}, "launchctl", "bootout", guiDomain()+"/"+j.Label)
-		if err := os.Remove(plistPath(j.Label)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		say("%s: removed", j.Label)
-	}
-	return nil
-}
-
-func agentsStatus(ctx context.Context) []string {
-	var out []string
-	for _, j := range agentJobs {
-		state := "not loaded"
-		if _, err := run(ctx, cmdOpts{}, "launchctl", "print", guiDomain()+"/"+j.Label); err == nil {
-			state = "loaded"
-		}
-		out = append(out, j.Label+": "+state)
-	}
-	return out
 }

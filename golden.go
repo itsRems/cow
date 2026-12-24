@@ -140,6 +140,9 @@ func (r *Repo) refresh(force bool) (*golden, error) {
 		return nil, refuse("%s free; a golden refresh needs %g GB. Free space first (cow list --size).",
 			gb(free), r.RefreshMinGB)
 	}
+	if err := r.checkCloning(); err != nil {
+		return nil, err
+	}
 	var g *golden
 	if cur != nil && !force && time.Since(time.Unix(cur.FullAt, 0)) < hours(r.RefreshFullEveryH) {
 		if g, err = buildGolden(r, target, cur); err != nil {
@@ -236,7 +239,7 @@ func (r *Repo) build(target string, cur *golden) (g *golden, err error) {
 	if err := r.shareAll(g); err != nil {
 		return nil, err
 	}
-	now := time.Now()
+	now := settled()
 	g.CreatedAt, g.PristineAt, g.TotalS = now.Unix(), epoch(now), round1(now.Sub(t0))
 	if g.FullAt == 0 {
 		g.FullAt = g.CreatedAt
@@ -534,7 +537,7 @@ func (r *Repo) makeSpare(g *golden, dest string, reuse bool, pause pauser) (s *s
 			return r.makeSpare(g, dest, false, pause)
 		}
 	}
-	now := time.Now()
+	now := settled()
 	s.CreatedAt, s.PristineAt = now.Unix(), epoch(now)
 	if err := writeJSON(filepath.Join(tmp, "meta.json"), s); err != nil {
 		return nil, err

@@ -1,10 +1,10 @@
 # cow
 
 Git worktrees that are ready in a few seconds, with `node_modules` and generated files
-already in place, without paying for them again in disk. macOS (APFS) only.
+already in place, without paying for them again in disk. macOS and Linux.
 
-Each new worktree is a copy-on-write clone (`clonefile(2)`) of a **golden** checkout of
-your base branch that was installed and built once. Files you never touch share blocks
+Each new worktree is a copy-on-write clone of a **golden** checkout of your base branch
+that was installed and built once. Files you never touch share blocks
 with the golden; deleting a worktree gives back exactly what it changed.
 
 It started as a replacement for [clove](https://github.com/pierre-borckmans/clove)'s
@@ -14,8 +14,14 @@ into every clone. cow keeps clove's path layout.
 
 ## Install
 
-Needs macOS on APFS, `git`, [mise](https://mise.jdx.dev) (warm steps run under it), Go 1.23
-to build, and `gh` for PR-based pruning.
+Needs `git`, Go 1.23 to build, and `gh` for PR-based pruning. With
+[mise](https://mise.jdx.dev) installed, warm steps run under it, so pinned tools apply.
+
+| Disk | |
+|---|---|
+| macOS, APFS | yes |
+| Linux, btrfs or XFS | yes |
+| Linux, ext4 and others | only with full copies (below) |
 
 ```sh
 git clone https://github.com/itsRems/cow && cow/install.sh   # builds ~/.local/bin/cow
@@ -23,6 +29,13 @@ cow init ~/Dev/myrepo            # writes ~/.cow/myrepo.json; worktrees go to ~/
 cow refresh                      # builds the golden
 cow agents install               # optional: pruning, refresh and the disk watchdog
 ```
+
+### On a disk that can't share blocks
+
+ext4 has no copy-on-write, so there every worktree, spare and golden takes its full size.
+cow refuses to start until you say that is fine, with `"full_copies": true` in
+`~/.cow/<name>.json`. Creating a worktree stays quick, because spares are still made ahead of
+time. `"spares": 1, "recycle_keep": 0` keeps the number of idle copies down.
 
 ## Use
 
@@ -45,11 +58,13 @@ cow status                       # golden, spares, free disk, cargo cache, agent
   base and runs only the steps whose inputs changed. Once a week (`refresh_full_every_h`),
   with `--force`, or when that fails, it is built from nothing. Never contains build output
   you don't want in every worktree.
-- **Small clones:** `clonefile(2)` on a directory is one system call, and until it returns
+- **Small clones:** on macOS, `clonefile(2)` on a directory is one system call, and until it returns
   APFS holds up every other program that creates or renames a file on the volume. One call
   over a 273k-entry tree held up an unrelated save for 10.7 s, and apps froze with it. cow
   never clones more than 256 entries in a call; the longest wait measured on the same tree
   is then 16 ms. Background clones also rest between calls.
+  Linux has no such call: cow clones file by file (`FICLONE`), 100,000 files in about a
+  second, and the longest wait measured was 7 ms.
 - **Recycling:** a removed worktree is nearly a spare already, so instead of deleting it and
   cloning another, cow unregisters it and puts back only what differs from the golden: any
   file whose size, mtime or mode differs or whose ctime is later than cow's own copy, and
@@ -72,13 +87,13 @@ cow status                       # golden, spares, free disk, cargo cache, agent
   path (`node_modules`).
 - **Rust:** each worktree's parent gets `.cargo/config.toml` setting `build.build-dir` to
   `<root>/.cow/cargo/<name>/{workspace-path-hash}`: intermediates live outside the worktree
-  and go with `cow rm`; `target/` keeps only final binaries (APFS copies), so scripts that
+  and go with `cow rm`; `target/` keeps only final binaries, so scripts that
   read `target/` keep working. Build dirs are never shared between worktrees: cargo hashes
   a workspace's own crates by their path relative to the workspace root, so two copies of
   a workspace in one build dir write the same artifacts and link against each other's
   code. The golden holds no Rust output. The cargo dir is reset past `cargo_cap_gb`
   while nothing builds.
-- **Disk floor:** `cow new` refuses below `floor_gb` free (30). The watchdog agent checks
+- **Disk floor:** `cow new` refuses below `floor_gb` free (30). The watchdog job checks
   every minute; below `watchdog_gb` (20) it stops cargo/rustc working under the root and
   shows a notification, with no sound.
 
@@ -92,7 +107,7 @@ Every delete is a rename into `<root>/.cow/trash` or `<root>/.cow/recycle` follo
 delete that refuses any path outside `<root>`, symlinks and mount points. Branches stay, except a merged PR's
 branch whose tip is the PR's head.
 
-The tick agent (every 15 min) removes worktrees whose PR merged or closed more than an
+The tick (every 15 min; `cow agents install` sets it up with launchd or systemd) removes worktrees whose PR merged or closed more than an
 hour ago and that pass those checks. It also refreshes the golden, refills spares and
 empties the trash, at the lowest CPU priority, and not in the first 15 min after a boot
 (`boot_quiet_min`). Set `sizes_budget_s` to also measure a slice of worktree sizes each tick
@@ -122,7 +137,7 @@ Three layers, later wins:
 }
 ```
 
-Steps run with `mise exec` in the worktree, so pinned tools apply. Other keys:
+Steps run in the worktree with zsh on macOS and bash on Linux. Other keys:
 `base`, `remote`, `spares`, `floor_gb`, `watchdog_gb`, `cargo_cap_gb`, `prune_grace_min`,
 `refresh_every_h`, `refresh_gap_min`, `refresh_full_every_h`, `recycle_keep`, `boot_quiet_min`, `tick_max_min`,
 `sizes_budget_s`.
@@ -135,7 +150,8 @@ The Python version of cow could adopt clove's clones (`cow migrate`). It is at t
 ## Tests
 
 ```sh
-./test.sh        # needs $TMPDIR on APFS
+./test.sh        # needs $TMPDIR on a disk that shares blocks
+COW_TEST_FULL_COPIES=1 ./test.sh        # on one that doesn't
 ```
 
-Log: `~/Library/Logs/cow.log`.
+Log: `~/Library/Logs/cow.log` on macOS, `~/.local/state/cow/cow.log` on Linux.

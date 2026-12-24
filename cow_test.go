@@ -1,7 +1,7 @@
 package main
 
 // End to end against a scratch repo with a local bare origin, on the volume of $TMPDIR
-// (which has to be APFS).
+// (which has to share blocks between files, or COW_TEST_FULL_COPIES=1).
 
 import (
 	"context"
@@ -108,7 +108,7 @@ func setup() {
 	check(writeJSON(configPath("t"), map[string]any{
 		"_comment": "ignored", "repo": main, "root": filepath.Join(tmp, "main.cow"), "github": "example/none",
 		"spares": 1, "floor_gb": 1, "watchdog_gb": 1, "refresh_min_gb": 0.5, "spare_min_gb": 0.5,
-		"boot_quiet_min": 0,
+		"boot_quiet_min": 0, "full_copies": os.Getenv("COW_TEST_FULL_COPIES") != "",
 		"warm": []step{
 			{"deps", "mkdir -p node_modules/a && cat lock.txt > node_modules/a/v && " +
 				"for i in $(seq 1 300); do echo $i > node_modules/a/$i; done", []string{"lock.txt"}},
@@ -327,7 +327,7 @@ func TestSizesAndFloor(t *testing.T) {
 	big := make([]byte, 4<<20)
 	rand.Read(big)
 	write(p+"/big.bin", string(big))
-	if after := size(); after-before < 4<<20 || before > 1<<20 { // cloned files are shared
+	if after := size(); after-before < 4<<20 || before > 1<<20 && !allowFullCopies { // cloned files are shared
 		t.Fatal(before, after)
 	}
 	full := *repo
@@ -358,7 +358,7 @@ func TestPackFromBaseAndMachineAdditions(t *testing.T) {
 	commitToMain(".cow/config.json", `{"setup": [{"name": "from-pack", "run": "touch from-pack"}],
 		"spares": 3, "repo": "/ignored/in/a/pack"}`)
 	check(writeJSON(configPath("layered"), map[string]any{"repo": repo.Repo, "root": repo.Root,
-		"github": "example/none", "warm": repo.Warm, "spares": 1,
+		"github": "example/none", "warm": repo.Warm, "spares": 1, "full_copies": repo.FullCopies,
 		"setup_add": []step{{Name: "mine", Run: "touch from-machine"}}}))
 	r := must(loadRepo(repo.ctx, "layered"))
 	equal(t, []string{r.Setup[0].Name, r.Setup[1].Name}, []string{"from-pack", "mine"})
@@ -736,10 +736,4 @@ func TestParse(t *testing.T) {
 		}
 	}
 	equal(t, must(parse([]string{"new", "--help"})).cmd, "")
-}
-
-func TestPlist(t *testing.T) {
-	p := tmp + "/x.plist"
-	write(p, string(must(plistText(agentJobs[1], "/a & b/cow", "t"))))
-	equal(t, sh(tmp, "plutil", "-extract", "ProgramArguments", "json", "-o", "-", p), `["\/a & b\/cow","--repo","t","tick"]`)
 }

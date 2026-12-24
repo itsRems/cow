@@ -115,7 +115,8 @@ func exitError(what string, r cmdResult) error {
 
 var errStepTimeout = errors.New("timed out")
 
-// shStep runs a shell step under mise (the checkout's pinned tools), output to a log file.
+// shStep runs a shell step, under mise (the checkout's pinned tools) when there is one,
+// output to a log file.
 func shStep(ctx context.Context, command, dir, logPath string, timeout time.Duration) (time.Duration, error) {
 	t := time.Now()
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
@@ -127,7 +128,11 @@ func shStep(ctx context.Context, command, dir, logPath string, timeout time.Dura
 	}
 	defer f.Close()
 	fmt.Fprintf(f, "\n$ %s   (in %s, %s)\n", command, dir, t.Format(time.DateTime))
-	cmd := exec.Command("mise", "exec", "--", "/bin/zsh", "-c", command)
+	args := []string{stepShell(), "-c", command}
+	if _, err := exec.LookPath("mise"); err == nil {
+		args = append([]string{"mise", "exec", "--"}, args...)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, f, f
 	// Its own process group, so a timeout or an interrupted tick stops the package manager
 	// and the rest of what the step started, not only mise.
@@ -328,27 +333,6 @@ func waitLock(ctx context.Context, path string, how int) (unlock func(), err err
 
 // ---------- processes ----------
 
-// processCwds maps pid to cwd for every process this user can see.
-func processCwds(ctx context.Context) (map[int]string, error) {
-	r, err := run(ctx, cmdOpts{mayFail: true, timeout: time.Minute}, "lsof", "-nP", "-w", "-d", "cwd", "-Fpn")
-	if err != nil {
-		return nil, err
-	}
-	out := map[int]string{}
-	pid := 0
-	for _, l := range strings.Split(r.out, "\n") {
-		if strings.HasPrefix(l, "p") {
-			pid, _ = strconv.Atoi(l[1:])
-		} else if strings.HasPrefix(l, "n") && pid != 0 {
-			out[pid] = l[1:]
-		}
-	}
-	if len(out) == 0 { // at least this process has one: an empty answer is a failed lookup
-		return nil, fmt.Errorf("lsof listed no processes: %s", strings.TrimSpace(r.err))
-	}
-	return out, nil
-}
-
 func procsInside(path string, cwds map[int]string) []int {
 	real := realPath(path)
 	var out []int
@@ -358,23 +342,6 @@ func procsInside(path string, cwds map[int]string) []int {
 		}
 	}
 	return out
-}
-
-func procName(ctx context.Context, pid int) string {
-	r, _ := run(ctx, cmdOpts{mayFail: true}, "ps", "-o", "comm=", "-p", strconv.Itoa(pid))
-	if s := strings.TrimSpace(r.out); s != "" {
-		return filepath.Base(s)
-	}
-	return "?"
-}
-
-// notify shows a banner with no sound: never pass `sound name`.
-func notify(ctx context.Context, title, msg string) {
-	q := func(s string) string {
-		return strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`)
-	}
-	run(ctx, cmdOpts{mayFail: true}, "osascript", "-e",
-		fmt.Sprintf(`display notification "%s" with title "%s"`, q(msg), q(title)))
 }
 
 // detach starts another cow command that outlives this one, output to the log.
@@ -403,20 +370,4 @@ func detach(args ...string) {
 		return
 	}
 	cmd.Process.Release()
-}
-
-// setBackground lets everything else go first: lowest CPU priority for this process and
-// what it starts.
-//
-// Not macOS's own background class (PRIO_DARWIN_BG): its disk throttling made a 20 s clone
-// take over 4 min, and a `cow new` may be waiting for that clone.
-func setBackground() { unix.Setpriority(unix.PRIO_PROCESS, 0, 20) }
-
-// uptime is the time since boot. Huge when it can't be read, so nothing waits on it.
-func uptime() time.Duration {
-	tv, err := unix.SysctlTimeval("kern.boottime")
-	if err != nil {
-		return math.MaxInt64
-	}
-	return time.Since(time.Unix(tv.Unix()))
 }

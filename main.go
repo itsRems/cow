@@ -14,7 +14,7 @@ import (
 )
 
 const help = `cow: git worktrees that come up in a few seconds with dependencies and generated files
-already in place: copy-on-write clones (APFS clonefile) of a warmed golden directory.
+already in place: copy-on-write clones of a warmed golden directory.
 
   cow init <path> [--name N] [--root DIR] [--pack FILE]   set up a repo (~/.cow/<name>.json)
   cow new <branch> [--name N] [--base B] [--detach REV] [--no-fetch]
@@ -26,7 +26,7 @@ already in place: copy-on-write clones (APFS clonefile) of a warmed golden direc
   cow status             golden, spares, free disk, cargo cache, agents
   cow refresh [--force]  bring the golden to the latest base (--force: build it from nothing)
   cow prune [--dry-run]  remove worktrees whose PR merged or closed (the tick does this)
-  cow agents install|uninstall|status   the LaunchAgents (tick every 15 min, watchdog every 60 s)
+  cow agents install|uninstall|status   background jobs (tick every 15 min, watchdog every 60 s)
 
   --repo NAME            which config in ~/.cow (default: from the cwd, or the only one)
 

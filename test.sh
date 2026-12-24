@@ -1,6 +1,6 @@
 #!/bin/sh
 # The tests, in two halves at once: each half makes its own scratch repo in $TMPDIR, which
-# has to be on APFS.
+# has to be on a disk that shares blocks between files (or set COW_TEST_FULL_COPIES=1).
 set -e
 cd "$(dirname "$0")"
 bin=$(mktemp -d)

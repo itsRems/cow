@@ -1,12 +1,11 @@
 package main
 
-// APFS primitives: clonefile(2), directory listings in bulk, bounded tree clones, tree
-// sync, and deletes that refuse to leave the root.
+// Trees: listings, manifests, bounded clones, sync, and deletes that refuse to leave the
+// root. What differs per system (one clone call, one directory listing) is in sys_*.go.
 
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/gob"
 	"errors"
 	"fmt"
@@ -14,12 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -33,14 +30,9 @@ var cloneMaxEntries = 256
 
 const scanWorkers = 4
 
-// cloneFile makes a copy-on-write clone of a file, symlink or directory tree in one call.
-// dst must not exist, on the same APFS volume. A var so a test can watch the calls.
-var cloneFile = func(src, dst string) error {
-	if err := unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW); err != nil {
-		return fmt.Errorf("clonefile %s -> %s: %w", src, dst, err)
-	}
-	return nil
-}
+// cloneFile makes a copy-on-write clone of a file, symlink or directory tree. dst must not
+// exist, on the same volume. A var so a test can watch the calls.
+var cloneFile = platformClone
 
 // ---------- listing ----------
 
@@ -63,133 +55,6 @@ type entry struct {
 	Link    string // links only: the target
 	ctime   int64  // ns; not part of a manifest
 	private int64  // bytes no other file shares, when asked for
-}
-
-const (
-	attrCmnReturned   = 0x80000000
-	attrCmnError      = 0x20000000
-	attrCmnName       = 0x00000001
-	attrCmnObjtype    = 0x00000008
-	attrCmnModtime    = 0x00000400
-	attrCmnChgtime    = 0x00000800
-	attrCmnAccessmask = 0x00020000
-	attrFileDatalen   = 0x00000200
-	attrExtPrivate    = 0x00000008
-	optCmnExtended    = 0x00000020
-	sysGetattrBulk    = 461
-)
-
-type attrList struct {
-	bitmapcount, reserved                            uint16
-	commonattr, volattr, dirattr, fileattr, forkattr uint32
-}
-
-var bulkBufs = sync.Pool{New: func() any { b := make([]byte, 256<<10); return &b }}
-
-// listDir reads a directory with getattrlistbulk(2): names, types, sizes and times of many
-// entries in one call, where readdir would need an lstat for each. Sorted by name.
-func listDir(path string, private bool) ([]entry, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
-	}
-	defer unix.Close(fd)
-	want := attrList{bitmapcount: 5,
-		commonattr: attrCmnReturned | attrCmnError | attrCmnName | attrCmnObjtype |
-			attrCmnModtime | attrCmnChgtime | attrCmnAccessmask,
-		fileattr: attrFileDatalen}
-	var opts uintptr
-	if private {
-		want.forkattr, opts = attrExtPrivate, optCmnExtended
-	}
-	bp := bulkBufs.Get().(*[]byte)
-	defer bulkBufs.Put(bp)
-	buf := *bp
-	var out []entry
-	for {
-		n, _, e := unix.Syscall6(sysGetattrBulk, uintptr(fd), uintptr(unsafe.Pointer(&want)),
-			uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), opts, 0)
-		if e == unix.EINTR {
-			continue
-		}
-		if e != 0 {
-			return nil, &fs.PathError{Op: "getattrlistbulk", Path: path, Err: e}
-		}
-		if n == 0 {
-			break
-		}
-		at := 0
-		for i := 0; i < int(n); i++ {
-			size := int(binary.LittleEndian.Uint32(buf[at:]))
-			ent, err := parseEntry(buf[at : at+size])
-			if err != nil {
-				return nil, &fs.PathError{Op: "getattrlistbulk", Path: path, Err: err}
-			}
-			if ent.Kind == kindLink {
-				if ent.Link, err = os.Readlink(filepath.Join(path, ent.Name)); err != nil {
-					return nil, err
-				}
-			}
-			out = append(out, ent)
-			at += size
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-// parseEntry decodes one record: its length, which attributes follow, then those, in the
-// order of their bits and packed to 4 bytes.
-func parseEntry(b []byte) (entry, error) {
-	le := binary.LittleEndian
-	common, file, fork := le.Uint32(b[4:]), le.Uint32(b[16:]), le.Uint32(b[20:])
-	at := 24
-	var e entry
-	if common&attrCmnError != 0 {
-		if code := le.Uint32(b[at:]); code != 0 {
-			return e, unix.Errno(code)
-		}
-		at += 4
-	}
-	const need = attrCmnName | attrCmnObjtype | attrCmnModtime | attrCmnChgtime | attrCmnAccessmask
-	if common&need != need {
-		return e, fmt.Errorf("the volume returned only attributes %#x", common)
-	}
-	off, n := int(int32(le.Uint32(b[at:]))), int(le.Uint32(b[at+4:]))
-	e.Name = string(bytes.TrimRight(b[at+off:at+off+n], "\x00"))
-	at += 8
-	switch le.Uint32(b[at:]) {
-	case 1:
-		e.Kind = kindFile
-	case 2:
-		e.Kind = kindDir
-	case 5:
-		e.Kind = kindLink
-	default:
-		e.Kind = kindOther
-	}
-	at += 4
-	ns := func(o int) int64 { return int64(le.Uint64(b[o:]))*1e9 + int64(le.Uint64(b[o+8:])) }
-	mtime := ns(at)
-	e.ctime = ns(at + 16)
-	at += 32
-	mode := le.Uint32(b[at:]) & 0o7777
-	at += 4
-	if e.Kind != kindLink {
-		e.Mode = mode
-	}
-	if file&attrFileDatalen != 0 {
-		if e.Kind == kindFile {
-			e.Size, e.Mtime = int64(le.Uint64(b[at:])), mtime
-		}
-		at += 8
-	} else if e.Kind == kindFile {
-		return e, errors.New("the volume returned no file size")
-	}
-	if fork&attrExtPrivate != 0 {
-		e.private = int64(le.Uint64(b[at:]))
-	}
-	return e, nil
 }
 
 func join(rel, name string) string {
@@ -703,14 +568,27 @@ func removeDir(ctx context.Context, path string) error {
 	return nil
 }
 
-// renameNew renames atomically and never replaces. False when src vanished or dst exists.
-func renameNew(src, dst string) (bool, error) {
-	err := unix.RenamexNp(src, dst, unix.RENAME_EXCL)
-	if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.EEXIST) {
-		return false, nil
+// ---------- can this disk clone? ----------
+
+// allowFullCopies is the config's `full_copies`: without block sharing, copy the bytes.
+var allowFullCopies bool
+
+var errNoSharing = errors.New("this disk can't share blocks between files")
+
+// checkCloning tries one clone under the root, before anything big is built there.
+func (r *Repo) checkCloning() error {
+	a := filepath.Join(r.cowDir(), ".probe-"+randHex(4))
+	b := a + "-clone"
+	defer os.Remove(a)
+	defer os.Remove(b)
+	if err := os.WriteFile(a, []byte("probe\n"), 0o644); err != nil {
+		return err
 	}
-	if err != nil {
-		return false, fmt.Errorf("rename %s -> %s: %w", src, dst, err)
+	err := cloneFile(a, b)
+	if errors.Is(err, errNoSharing) {
+		return refuse("the disk under %s can't share blocks between files (btrfs and XFS can, ext4 can't).\n"+
+			"Every worktree would take its full size on disk, and so would the golden, its %d spares and up to %d removed trees.\n"+
+			"To go ahead anyway, add \"full_copies\": true to %s.", r.Root, r.Spares, r.RecycleKeep, configPath(r.Name))
 	}
-	return true, nil
+	return err
 }

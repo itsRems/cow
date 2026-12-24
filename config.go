@@ -24,10 +24,10 @@ import (
 var (
 	home    = os.Getenv("HOME")
 	cowHome = envOr("COW_HOME", filepath.Join(home, ".cow"))
-	logFile = envOr("COW_LOG", filepath.Join(home, "Library/Logs/cow.log"))
+	logFile = envOr("COW_LOG", defaultLog)
 )
 
-// LaunchAgents start with a bare PATH; steps need mise, node, pnpm, gh, direnv, git.
+// Background jobs start with a bare PATH; steps need mise, node, pnpm, gh, direnv, git.
 var basePath = strings.Join([]string{
 	filepath.Join(home, ".local/share/mise/shims"),
 	"/opt/homebrew/bin",
@@ -88,9 +88,12 @@ type Repo struct {
 	// Ignored directories of the golden that worktrees link to instead of copying: big, and
 	// never written to.
 	Share []string `json:"share"`
+
+	// Linux, on a disk that can't share blocks between files (ext4): copy everything in full.
+	FullCopies bool `json:"full_copies"`
 }
 
-var machineOnly = []string{"repo", "root", "subdir", "github", "pack"}
+var machineOnly = []string{"repo", "root", "subdir", "github", "pack", "full_copies"}
 
 func defaults() Repo {
 	return Repo{
@@ -267,6 +270,7 @@ func loadRepo(ctx context.Context, name string) (*Repo, error) {
 	r.Warm = append(slices.Clip(r.Warm), add.Warm...)
 	r.Setup = append(slices.Clip(r.Setup), add.Setup...)
 	r.ctx, r.Name, r.Repo = ctx, name, first.Repo
+	allowFullCopies = r.FullCopies
 	r.Root = expand(orDefault(r.Root, r.Repo+".cow"))
 	r.Subdir = orDefault(r.Subdir, filepath.Base(r.Repo))
 	if r.Github == "" {
