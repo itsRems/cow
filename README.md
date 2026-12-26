@@ -3,6 +3,8 @@
 Git worktrees that are ready in a few seconds, with `node_modules` and generated files
 already in place, without paying for them again in disk. macOS and Linux.
 
+This is what I use, shared as is.
+
 Each new worktree is a copy-on-write clone of a **golden** checkout of your base branch
 that was installed and built once. Files you never touch share blocks
 with the golden; deleting a worktree gives back exactly what it changed.
