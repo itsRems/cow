@@ -16,6 +16,8 @@ into every clone. cow keeps clove's path layout.
 
 ## Install
 
+Or hand it to your coding agent: `Set up cow for me: follow https://github.com/itsRems/cow/blob/main/SETUP.md`
+
 Needs `git`, Go 1.23 to build, and `gh` for PR-based pruning. With
 [mise](https://mise.jdx.dev) installed, warm steps run under it, so pinned tools apply.
 
